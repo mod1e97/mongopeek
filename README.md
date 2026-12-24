@@ -3,6 +3,7 @@
 A small MongoDB browser that runs on your machine. One dependency (the official driver), no build step.
 
 - Browse databases and collections; each collection has its own URL, so use browser tabs
+- Pin the databases you use most to the top of the sidebar (saved in the browser)
 - Write queries as in the shell: `db.getCollection("users").find({ age: { $gt: 30 } }).sort({ _id: -1 })`
 - Supports `find`, `findOne`, `aggregate`, `countDocuments`, `distinct`, `getIndexes` and `explain`. Several queries can sit in the editor; the one at the cursor runs
 - Queries are parsed, never executed as JavaScript, so variables and functions don't work

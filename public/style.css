@@ -95,7 +95,19 @@ kbd { font: 500 11px/1 system-ui, sans-serif; color: var(--dim); background: var
 #tree .conn { height: 34px; font-weight: 600; margin-top: 4px; }
 #tree .conn.green > svg:nth-of-type(2) { color: var(--green); }
 #tree .conn.red > svg:nth-of-type(2) { color: var(--red); }
-#tree .db { padding-left: 18px; }
+#tree .db { padding-left: 18px; padding-right: 32px; }
+.db-node { position: relative; }
+#tree .pin { position: absolute; top: 2px; right: 4px; width: 25px; height: 25px; padding: 0; justify-content: center; opacity: 0; }
+#tree .pin.on, #tree .pin:focus-visible, #tree .db:hover + .pin, #tree .pin:hover { opacity: 1; }
+#tree .pin:hover svg { color: var(--text); }
+#tree .pin.on svg { fill: currentColor; }
+@media (hover: none) { #tree .pin { opacity: 1; } }
+.pins { margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.pins .heading { padding: 4px 8px 5px; color: var(--dim); font-size: 12px; }
+#tree .pins .db { padding-left: 8px; }
+#tree .pins .coll { padding-left: 36px; }
+#tree .pins .green > svg:nth-of-type(2) { color: var(--green); }
+#tree .pins .red > svg:nth-of-type(2) { color: var(--red); }
 #tree .coll { padding-left: 46px; }
 #tree .coll.on { background: var(--accent-soft); color: var(--accent); font-weight: 550; }
 #tree .coll.on svg { color: inherit; }

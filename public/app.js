@@ -67,7 +67,7 @@ function ask(title, text, action) {
 
 // ---------- sidebar ----------
 
-const dbNodes = [];       // { conn, name, node, button, colls } for the filter; colls is null until loaded
+const dbNodes = [];       // { conn, name, node, button, pin, pinned, colls } for the filter; colls is null until loaded
 
 function treeButton(className, iconName, name, box) {
   const b = el('button', className);
@@ -95,47 +95,83 @@ function toggleNode(button, box, load, open) {
   if (open) button.click();
 }
 
+const colorOf = c => c.color === 'red' || c.color === 'green' ? c.color : '';
+
+// A pinned database has two nodes: one in the pinned section and one under its connection.
+function dbNode(c, db, pinned) {
+  const box = el('div');
+  box.hidden = true;
+  const button = treeButton(`db ${colorOf(c)}`, 'db', db, box);
+  if (pinned) button.append(el('span', `tag ${colorOf(c)}`, c.name));
+  const pin = el('button', 'pin', icon('pin'));
+  pin.type = 'button';
+  pin.onclick = () => {
+    const pins = readPins(), rest = pins.filter(p => p[0] !== c.name || p[1] !== db);
+    if (rest.length === pins.length) rest.push([c.name, db]);
+    localStorage.pinned = JSON.stringify(rest);
+    drawPins();
+  };
+  const entry = { conn: c.name, name: db, node: el('div', 'db-node', button, pin, box), button, pin, pinned, colls: null };
+  dbNodes.push(entry);
+  toggleNode(button, box, async () => {
+    const colls = await api('colls', { conn: c.name, db });
+    if (!colls.length) return [el('div', 'note', 'No collections')];
+    return entry.colls = colls.map(({ name, type }) => {
+      const b = treeButton('coll', 'coll', name);
+      if (type === 'view') b.append(el('span', 'tag', 'View'));
+      b.dataset.hash = hashOf({ conn: c.name, db, coll: name });
+      b.onclick = e => {
+        if (e.metaKey || e.ctrlKey) return window.open(b.dataset.hash);
+        location.hash = b.dataset.hash;
+        if (innerWidth <= 640) document.body.classList.add('no-sidebar');
+      };
+      b.classList.toggle('on', b.dataset.hash === location.hash);
+      return b;
+    });
+  }, at?.conn === c.name && at.db === db && (pinned || !isPinned(c.name, db)));
+  return entry;
+}
+
+// Pins are read from storage every time, so several browser tabs can change them.
+const readPins = () => JSON.parse(localStorage.pinned || '[]');
+const isPinned = (conn, db) => readPins().some(p => p[0] === conn && p[1] === db);
+const pinBox = el('div', 'pins');
+function drawPins() {
+  const pins = readPins(), nodes = [];
+  for (const [conn, db] of pins) {
+    const c = connections.find(c => c.name === conn);
+    if (c) nodes.push(dbNodes.find(n => n.pinned && n.conn === conn && n.name === db) ?? dbNode(c, db, true));
+  }
+  for (let i = dbNodes.length; i--;) if (dbNodes[i].pinned && !nodes.includes(dbNodes[i])) dbNodes.splice(i, 1);
+  for (const { conn, name, pin } of dbNodes) {
+    const on = pins.some(p => p[0] === conn && p[1] === name);
+    pin.classList.toggle('on', on);
+    pin.title = pin.ariaLabel = `${on ? 'Unpin' : 'Pin'} ${name}`;
+  }
+  pinBox.replaceChildren(el('div', 'heading', 'Pinned'), ...nodes.map(n => n.node));
+  applySearch();
+}
+addEventListener('storage', e => { if (e.key === 'pinned') drawPins(); });
+
 function connNode(c) {
   const box = el('div');
   box.hidden = true;
-  const button = treeButton(`conn ${c.color === 'red' || c.color === 'green' ? c.color : ''}`, 'server', c.name, box);
-  if (c.readOnly) {
-    const tag = el('span', 'tag', icon('lock'), 'Read-only');
-    button.append(tag);
-  }
+  const button = treeButton(`conn ${colorOf(c)}`, 'server', c.name, box);
+  if (c.readOnly) button.append(el('span', 'tag', icon('lock'), 'Read-only'));
   c.button = button;
-  toggleNode(button, box, async () => (await api('dbs', { conn: c.name })).map(db => {
-    const dbBox = el('div');
-    dbBox.hidden = true;
-    const dbButton = treeButton('db', 'db', db, dbBox);
-    const entry = { conn: c.name, name: db, node: el('div', '', dbButton, dbBox), button: dbButton, colls: null };
-    dbNodes.push(entry);
-    toggleNode(dbButton, dbBox, async () => {
-      const colls = await api('colls', { conn: c.name, db });
-      if (!colls.length) return [el('div', 'note', 'No collections')];
-      return entry.colls = colls.map(({ name, type }) => {
-        const b = treeButton('coll', 'coll', name);
-        if (type === 'view') b.append(el('span', 'tag', 'View'));
-        b.dataset.hash = hashOf({ conn: c.name, db, coll: name });
-        b.onclick = e => {
-          if (e.metaKey || e.ctrlKey) return window.open(b.dataset.hash);
-          location.hash = b.dataset.hash;
-          if (innerWidth <= 640) document.body.classList.add('no-sidebar');
-        };
-        b.classList.toggle('on', b.dataset.hash === location.hash);
-        return b;
-      });
-    }, at?.conn === c.name && at.db === db);
-    return entry.node;
-  }), at?.conn === c.name || connections.length === 1);
+  toggleNode(button, box, async () => {
+    const nodes = (await api('dbs', { conn: c.name })).map(db => dbNode(c, db, false).node);
+    drawPins();
+    return nodes;
+  }, at?.conn === c.name && !isPinned(at.conn, at.db) || connections.length === 1);
   return el('div', '', button, box);
 }
 
 const noMatch = el('div', 'note', 'Nothing matches. Only databases you have opened are searched for collections.');
 function applySearch() {
   const s = $('search').value.trim().toLowerCase();
-  let shown = 0;
-  for (const { name, node, colls } of dbNodes) {
+  let shown = 0, pins = 0;
+  for (const { name, node, colls, pinned } of dbNodes) {
     const dbMatches = name.toLowerCase().includes(s);
     let any = dbMatches;
     for (const b of colls ?? []) {
@@ -143,8 +179,9 @@ function applySearch() {
       any ||= !b.hidden;
     }
     node.hidden = !any;
-    if (any) shown++;
+    if (any) { shown++; if (pinned) pins++; }
   }
+  pinBox.hidden = !pins;
   noMatch.hidden = !dbNodes.length || shown > 0;
 }
 $('search').oninput = applySearch;
@@ -441,8 +478,7 @@ async function openFromHash() {
   if (!await closePanel()) return history.replaceState(null, '', hashOf(at));
   history.replaceState(null, '', hash);   // it may have moved while the dialog was open
   at = { conn, db, coll };
-  const color = c.color === 'red' || c.color === 'green' ? c.color : '';
-  $('where').replaceChildren(el('span', `tag ${color}`, ...(c.readOnly ? [icon('lock')] : []), conn + (c.readOnly ? ' · read-only' : '')), el('span', '', db), el('i', '', '/'), el('b', '', coll));
+  $('where').replaceChildren(el('span', `tag ${colorOf(c)}`, ...(c.readOnly ? [icon('lock')] : []), conn + (c.readOnly ? ' · read-only' : '')), el('span', '', db), el('i', '', '/'), el('b', '', coll));
   $('insert').hidden = c.readOnly;
   $('home').hidden = true;
   $('query').hidden = false;
@@ -450,8 +486,9 @@ async function openFromHash() {
   colorText();
   for (const { colls } of dbNodes) for (const b of colls ?? []) b.classList.toggle('on', b.dataset.hash === hash);
   // Back, forward and links can land in a closed part of the tree. A connection opened for the first time opens its database itself.
-  const inTree = dbNodes.find(n => n.conn === conn && n.name === db);
-  for (const b of [c.button, inTree?.button]) if (b?.ariaExpanded === 'false') b.click();
+  const nodes = dbNodes.filter(n => n.conn === conn && n.name === db), pinned = nodes.find(n => n.pinned);
+  if (!nodes.some(n => n.button.ariaExpanded === 'true' && (n.pinned || c.button.ariaExpanded === 'true')))
+    for (const b of pinned ? [pinned.button] : [c.button, nodes[0]?.button]) if (b?.ariaExpanded === 'false') b.click();
   docs = []; more = false; skip = 0; count = null; source = null;
   $('results').replaceChildren();
   run(typed());
@@ -466,5 +503,6 @@ try {
   connections = await api('connections');
   await openFromHash();   // first, so the tree opens at the current collection
   noMatch.hidden = true;
-  $('tree').append(...connections.map(connNode), noMatch);
+  $('tree').append(pinBox, ...connections.map(connNode), noMatch);
+  drawPins();
 } catch (e) { showError('error', e.message); }

@@ -20,6 +20,7 @@ const files = {
   '/highlight.js': ['highlight.js', 'text/javascript'],
   '/theme.js': ['theme.js', 'text/javascript'],
   '/style.css': ['style.css', 'text/css'],
+  '/favicon.svg': ['favicon.svg', 'image/svg+xml'],
 };
 
 const isObject = v => v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
@@ -244,7 +245,7 @@ const server = http.createServer(async (req, res) => {
   const send = (status, type, body) => {
     res.writeHead(status, {
       'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
-      'content-security-policy': "default-src 'self'; img-src data:; frame-ancestors 'none'",
+      'content-security-policy': "default-src 'self'; img-src 'self'; frame-ancestors 'none'",
     });
     res.end(body);
   };

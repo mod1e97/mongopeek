@@ -441,7 +441,6 @@ async function openFromHash() {
   if (!await closePanel()) return history.replaceState(null, '', hashOf(at));
   history.replaceState(null, '', hash);   // it may have moved while the dialog was open
   at = { conn, db, coll };
-  document.title = `${coll} · ${conn}`;
   const color = c.color === 'red' || c.color === 'green' ? c.color : '';
   $('where').replaceChildren(el('span', `tag ${color}`, ...(c.readOnly ? [icon('lock')] : []), conn + (c.readOnly ? ' · read-only' : '')), el('span', '', db), el('i', '', '/'), el('b', '', coll));
   $('insert').hidden = c.readOnly;

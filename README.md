@@ -2,6 +2,8 @@
 
 A small MongoDB browser that runs on your machine. One dependency (the official driver), no build step.
 
+![Pinned databases and connections on the left, a query and its results on the right](screenshot.jpg)
+
 - Browse databases and collections; each collection has its own URL, so use browser tabs
 - Pin the databases you use most to the top of the sidebar (saved in the browser)
 - Write queries as in the shell: `db.getCollection("users").find({ age: { $gt: 30 } }).sort({ _id: -1 })`
@@ -12,6 +14,8 @@ A small MongoDB browser that runs on your machine. One dependency (the official 
 ## Run
 
 ```sh
+git clone https://github.com/mod1e97/mongopeek.git
+cd mongopeek
 npm install
 cp connections.example.json connections.json
 npm start
@@ -47,3 +51,7 @@ MONGOPEEK_TEST_URI=mongodb://127.0.0.1:27017 npm test
 ```
 
 The server tests create and drop their own database. Without the variable, only the parser tests run.
+
+## License
+
+[MIT](LICENSE)

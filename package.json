@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "description": "Small local MongoDB browser",
+  "license": "MIT",
+  "repository": "github:mod1e97/mongopeek",
   "scripts": {
     "start": "node server.js",
     "test": "node --test"

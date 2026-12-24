@@ -17,6 +17,8 @@ const files = {
   '/': ['index.html', 'text/html'],
   '/app.js': ['app.js', 'text/javascript'],
   '/format.js': ['format.js', 'text/javascript'],
+  '/highlight.js': ['highlight.js', 'text/javascript'],
+  '/theme.js': ['theme.js', 'text/javascript'],
   '/style.css': ['style.css', 'text/css'],
 };
 

@@ -1,0 +1,171 @@
+// Parses mongosh-style literals ({ _id: ObjectId("..."), n: { $gt: 5 } }) straight into BSON values.
+// It is a parser, not eval: nothing the user types is ever executed.
+import { ObjectId, Int32, Double, Long, Decimal128, Binary, UUID, Timestamp, MinKey, MaxKey, BSONRegExp } from 'mongodb';
+
+const WORD = /[A-Za-z_$][\w$]*/y;
+const NUMBER = /[+-]?(?:0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/y;
+const REGEX = /\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([a-z]*)/y;
+const SPACE = /(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/y;
+const ESCAPES = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', 0: '\0' };
+
+export function parse(text) {
+  let i = 0;
+
+  function fail(message) {
+    const before = text.slice(0, i).split('\n');
+    throw new Error(`${message} at line ${before.length}, column ${before.at(-1).length + 1}`);
+  }
+  function match(re) {
+    re.lastIndex = i;
+    const m = re.exec(text);
+    if (m) i = re.lastIndex;
+    return m;
+  }
+  const skip = () => match(SPACE);
+  function eat(ch) {
+    skip();
+    if (text[i] !== ch) return false;
+    i++;
+    return true;
+  }
+  function expect(ch) {
+    if (!eat(ch)) fail(i < text.length ? `Expected "${ch}" but found "${text[i]}"` : `Expected "${ch}" but the text ended`);
+  }
+
+  function string() {
+    const quote = text[i++];
+    let out = '';
+    while (text[i] !== quote) {
+      if (i >= text.length || text[i] === '\n') fail('Unterminated string');
+      if (text[i] !== '\\') { out += text[i++]; continue; }
+      const c = text[++i];
+      i++;
+      if (c === 'u' || c === 'x') {
+        const len = c === 'u' ? 4 : 2;
+        const hex = text.slice(i, i + len);
+        if (hex.length !== len || /[^0-9a-fA-F]/.test(hex)) fail('Bad escape');
+        out += String.fromCharCode(parseInt(hex, 16));
+        i += len;
+      } else out += ESCAPES[c] ?? c;
+    }
+    i++;
+    return out;
+  }
+
+  function number() {
+    const m = match(NUMBER);
+    if (!m) fail(`Unexpected "${text[i]}"`);
+    if (/[\w$]/.test(text[i] ?? '')) fail('Bad number');
+    const s = m[0], hex = /0x/i.test(s);
+    // Like the display side: "3" is an int, "3.0" is a double.
+    if (!hex && /[.eE]/.test(s)) return new Double(Number(s));
+    const n = hex && s[0] === '-' ? -Number(s.slice(1)) : Number(s.replace('+', ''));
+    if (Object.is(n, -0)) return new Int32(0);
+    if (n === (n | 0)) return new Int32(n);
+    return Number.isSafeInteger(n) ? Long.fromNumber(n) : new Double(n);
+  }
+
+  function date(arg) {
+    const d = arg === undefined ? new Date() : new Date(typeof arg === 'string' ? arg : Number(arg));
+    if (isNaN(d)) fail('Invalid date');
+    return d;
+  }
+
+  function call(name) {
+    const args = [];
+    expect('(');
+    while (!eat(')')) {
+      args.push(value());
+      if (!eat(',')) { expect(')'); break; }
+    }
+    const [a, b] = args;
+    switch (name) {
+      case 'ObjectId': case 'ObjectID':
+        if (a !== undefined && !(typeof a === 'string' && /^[0-9a-f]{24}$/i.test(a))) fail('ObjectId needs 24 hex characters');
+        return new ObjectId(a);
+      case 'ISODate': case 'Date': return date(a);
+      case 'NumberInt': case 'Int32': {
+        const n = Number(a);
+        if (a === undefined || n !== (n | 0)) fail(`${name} needs a 32-bit integer`);
+        return new Int32(n);
+      }
+      case 'NumberLong': case 'Long': {
+        const s = String(a);
+        if (!/^-?\d+$/.test(s) || BigInt.asIntN(64, BigInt(s)) !== BigInt(s)) fail(`${name} needs a 64-bit integer`);
+        return Long.fromString(s);
+      }
+      case 'Double': {
+        const n = Number(a);
+        if (a === undefined || (isNaN(n) && String(a) !== 'NaN')) fail('Double needs a number');
+        return new Double(n);
+      }
+      case 'NumberDecimal': case 'Decimal128': return Decimal128.fromString(String(a));
+      case 'UUID': return a === undefined ? new UUID() : new UUID(a);
+      case 'BinData':
+        if (args.length !== 2 || typeof b !== 'string') fail('BinData needs (subtype, "base64")');
+        return new Binary(Buffer.from(b, 'base64'), Number(a));
+      case 'Timestamp':
+        if (args.length !== 2) fail('Timestamp needs (seconds, increment)');
+        return new Timestamp({ t: Number(a), i: Number(b) });
+      case 'RegExp': return new BSONRegExp(a, b ?? '');
+      case 'MinKey': return new MinKey();
+      case 'MaxKey': return new MaxKey();
+    }
+    fail(`Unknown function ${name}()`);
+  }
+
+  function value() {
+    skip();
+    const c = text[i];
+    if (c === undefined) fail('Unexpected end of text');
+    if (c === '"' || c === "'") return string();
+    if (c === '{') {
+      i++;
+      const obj = {};
+      while (!eat('}')) {
+        skip();
+        let key;
+        if (text[i] === '"' || text[i] === "'") key = string();
+        else key = (match(WORD) ?? match(/\d+/y) ?? fail('Expected a field name'))[0];
+        if (Object.hasOwn(obj, key)) fail(`Duplicate field "${key}"`);
+        expect(':');
+        // defineProperty so that a field called "__proto__" is just a field
+        Object.defineProperty(obj, key, { value: value(), enumerable: true, writable: true, configurable: true });
+        if (!eat(',')) { expect('}'); break; }
+      }
+      return obj;
+    }
+    if (c === '[') {
+      i++;
+      const arr = [];
+      while (!eat(']')) {
+        arr.push(value());
+        if (!eat(',')) { expect(']'); break; }
+      }
+      return arr;
+    }
+    if (c === '/') {
+      const m = match(REGEX) ?? fail('Bad regular expression');
+      return new BSONRegExp(m[1], m[2]);
+    }
+    if (text.startsWith('-Infinity', i)) { i += 9; return new Double(-Infinity); }
+    const word = match(WORD)?.[0];
+    if (!word) return number();
+    switch (word) {
+      case 'true': return true;
+      case 'false': return false;
+      case 'null': return null;
+      case 'NaN': return new Double(NaN);
+      case 'Infinity': return new Double(Infinity);
+      case 'new': skip(); return call((match(WORD) ?? fail('Expected a type after "new"'))[0]);
+    }
+    skip();
+    if (text[i] !== '(') fail(`Unknown value "${word}" (strings need quotes)`);
+    return call(word);
+  }
+
+  const result = value();
+  skip();
+  if (i < text.length) fail(`Unexpected "${text[i]}"`);
+  return result;
+}

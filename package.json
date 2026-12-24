@@ -1,0 +1,17 @@
+{
+  "name": "mongopeek",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Small local MongoDB browser",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20.19"
+  },
+  "dependencies": {
+    "mongodb": "^8.0.0"
+  }
+}

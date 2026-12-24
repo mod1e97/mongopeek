@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>mongopeek</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<nav>
+  <input id="search" type="search" placeholder="Filter collections" aria-label="Filter collections">
+  <div id="tree"></div>
+</nav>
+<main>
+  <header><span id="where">Pick a collection</span><span id="badge" hidden></span></header>
+  <form id="query" hidden>
+    <div id="modes">
+      <button type="button" data-mode="find">Find</button>
+      <button type="button" data-mode="aggregate">Aggregate</button>
+      <button type="button" data-mode="indexes">Indexes</button>
+    </div>
+    <div class="fields" data-for="find">
+      <label class="wide">Filter <textarea id="filter" rows="1" spellcheck="false" placeholder='{ status: "active" } or a plain ObjectId'></textarea></label>
+      <label>Sort <input id="sort" spellcheck="false" autocomplete="off" placeholder="{ _id: -1 }"></label>
+      <label>Projection <input id="projection" spellcheck="false" autocomplete="off" placeholder="{ name: 1 }"></label>
+    </div>
+    <div class="fields" data-for="aggregate">
+      <label class="wide">Pipeline <textarea id="pipeline" rows="7" spellcheck="false">[
+  { $match: {} },
+  { $limit: 20 }
+]</textarea></label>
+    </div>
+    <div id="actions">
+      <button id="run" class="primary">Run</button>
+      <button type="button" id="explain">Explain</button>
+      <label>Limit <input id="limit" type="number" min="1" max="1000" value="50"></label>
+      <button type="button" id="insert">Insert…</button>
+      <span class="gap"></span>
+      <button type="button" id="view"></button>
+      <button type="button" id="prev" aria-label="Previous page">‹</button>
+      <span id="status" role="status"></span>
+      <button type="button" id="next" aria-label="Next page">›</button>
+    </div>
+  </form>
+  <div id="error" role="alert" hidden></div>
+  <div id="results"></div>
+</main>
+<aside id="panel" hidden>
+  <header><b id="panel-title"></b><span class="gap"></span><button type="button" id="close" aria-label="Close">✕</button></header>
+  <textarea id="doc" spellcheck="false" aria-label="Document"></textarea>
+  <div id="panel-error" role="alert" hidden></div>
+  <footer><button id="save" class="primary">Save</button><button id="copy">Copy</button><span class="gap"></span><button id="delete" class="danger">Delete</button></footer>
+</aside>
+<script type="module" src="app.js"></script>
+</html>

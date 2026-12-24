@@ -1,0 +1,16 @@
+[
+  {
+    "name": "Local",
+    "uri": "mongodb://127.0.0.1:27017/?directConnection=true",
+    "readOnly": false,
+    "color": "green",
+    "hint": "Is the Docker container running?"
+  },
+  {
+    "name": "Production",
+    "uri": "mongodb://127.0.0.1:27018/?directConnection=true",
+    "readOnly": true,
+    "color": "red",
+    "hint": "Is the SSH tunnel open?"
+  }
+]

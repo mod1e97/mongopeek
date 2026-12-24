@@ -1,0 +1,47 @@
+# mongopeek
+
+A small MongoDB browser that runs on your machine. One dependency (the official driver), no build step.
+
+- Browse databases and collections; each collection has its own URL, so use browser tabs
+- Find (filter, sort, projection, paging), aggregate, explain, list indexes
+- mongosh syntax: `{ _id: ObjectId("..."), at: { $gt: ISODate("2026-01-01") } }`. A bare ObjectId works as a filter too
+- Table or JSON view; insert, edit and delete documents without changing BSON types
+
+## Run
+
+```sh
+npm install
+cp connections.example.json connections.json
+npm start
+```
+
+Open http://localhost:4321 (set `PORT` to change it). Needs Node 20.19+ and MongoDB 4.2+.
+
+## Connections
+
+Edit `connections.json` and restart. It is ignored by git, because URIs can contain passwords.
+
+| field | |
+|---|---|
+| `name` | shown in the sidebar |
+| `uri` | MongoDB URI. Through an SSH tunnel, keep `directConnection=true`, or the driver will try to reach the replica set members by their internal addresses |
+| `readOnly` | writes are allowed **only** if this is `false` |
+| `color` | `green` or `red` |
+| `hint` | shown when the server can't be reached |
+
+For a tunnel, forward a local port to the remote MongoDB, for example `ssh -N -L 27018:127.0.0.1:27017 my-server`.
+
+## Safety
+
+- Read-only is enforced by the server, including `$out` and `$merge`. It protects against mistakes made here; it doesn't replace a read-only database user.
+- Saving writes only the top-level fields you edited, and is refused if they changed since you loaded the document.
+- Queries stop after 30 seconds.
+- It listens on 127.0.0.1 only and rejects requests from other websites. It has no login: anyone who can run programs on your machine can use it.
+
+## Test
+
+```sh
+MONGOPEEK_TEST_URI=mongodb://127.0.0.1:27017 npm test
+```
+
+The server tests create and drop their own database. Without the variable, only the parser tests run.

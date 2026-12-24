@@ -100,8 +100,11 @@ kbd { font: 500 11px/1 system-ui, sans-serif; color: var(--dim); background: var
 #tree .pin:hover svg { color: var(--text); }
 #tree .pin.on svg { fill: currentColor; }
 @media (hover: none) { #tree .pin { opacity: 1; } }
-.heading { padding: 6px 8px 4px; color: var(--dim); font-size: 12px; font-weight: 550; }
+/* 11px: level with the arrows, which have 3px of space inside their icon. */
+.heading { padding: 6px 8px 4px 11px; color: var(--dim); font-size: 12px; font-weight: 550; }
 .pins { margin: 0 2px 14px; padding: 3px; background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius); }
+/* The pinned box's margin, border and padding, so both sections line up. */
+.connections { margin: 0 6px; }
 #tree .pins .db { font-weight: 550; }
 #tree .pins .db { padding-left: 8px; }
 #tree .pins .coll { padding-left: 36px; }

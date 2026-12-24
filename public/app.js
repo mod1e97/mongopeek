@@ -503,6 +503,6 @@ try {
   connections = await api('connections');
   await openFromHash();   // first, so the tree opens at the current collection
   noMatch.hidden = true;
-  $('tree').append(pinBox, el('div', 'heading', 'Connections'), ...connections.map(connNode), noMatch);
+  $('tree').append(pinBox, el('div', 'connections', el('div', 'heading', 'Connections'), ...connections.map(connNode)), noMatch);
   drawPins();
 } catch (e) { showError('error', e.message); }

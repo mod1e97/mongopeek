@@ -101,7 +101,7 @@ const colorOf = c => c.color === 'red' || c.color === 'green' ? c.color : '';
 function dbNode(c, db, pinned) {
   const box = el('div');
   box.hidden = true;
-  const button = treeButton(`db ${colorOf(c)}`, 'db', db, box);
+  const button = treeButton('db', 'db', db, box);
   if (pinned) button.append(el('span', `tag ${colorOf(c)}`, c.name));
   const pin = el('button', 'pin', icon('pin'));
   pin.type = 'button';
@@ -148,7 +148,7 @@ function drawPins() {
     pin.classList.toggle('on', on);
     pin.title = pin.ariaLabel = `${on ? 'Unpin' : 'Pin'} ${name}`;
   }
-  pinBox.replaceChildren(el('div', 'heading', 'Pinned'), ...nodes.map(n => n.node));
+  pinBox.replaceChildren(el('div', 'heading', 'Pinned databases'), ...nodes.map(n => n.node));
   applySearch();
 }
 addEventListener('storage', e => { if (e.key === 'pinned') drawPins(); });
@@ -156,7 +156,7 @@ addEventListener('storage', e => { if (e.key === 'pinned') drawPins(); });
 function connNode(c) {
   const box = el('div');
   box.hidden = true;
-  const button = treeButton(`conn ${colorOf(c)}`, 'server', c.name, box);
+  const button = treeButton('conn', 'server', c.name, box);
   if (c.readOnly) button.append(el('span', 'tag', icon('lock'), 'Read-only'));
   c.button = button;
   toggleNode(button, box, async () => {
@@ -503,6 +503,6 @@ try {
   connections = await api('connections');
   await openFromHash();   // first, so the tree opens at the current collection
   noMatch.hidden = true;
-  $('tree').append(pinBox, ...connections.map(connNode), noMatch);
+  $('tree').append(pinBox, el('div', 'heading', 'Connections'), ...connections.map(connNode), noMatch);
   drawPins();
 } catch (e) { showError('error', e.message); }

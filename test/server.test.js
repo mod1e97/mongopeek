@@ -38,24 +38,53 @@ test('server', { skip: !uri && 'set MONGOPEEK_TEST_URI' }, async t => {
   const call = (op, args, conn = 'rw') => post({ op, conn, db, coll: 'c', ...args });
   const ids = r => r.body.docs.map(d => Number(d._id.$numberInt));
 
-  await t.test('find, sort, page, count, aggregate, explain', async () => {
-    assert.deepEqual(ids(await call('find', { filter: '{ n: { $gt: 1 } }', sort: '{ n: -1 }' })), [3, 2]);
-    assert.deepEqual(ids(await call('find', { filter: '{ s: { $regex: "^ab", $nin: ["abc"] } }' })), [2]);
-    assert.deepEqual(ids(await call('find', { filter: '{ s: /^AB/i }' })), [1, 2]);
-    const page = await call('find', { sort: '{ _id: 1 }', limit: 2 });
-    assert.deepEqual([ids(page), page.body.more], [[1, 2], true]);
-    assert.deepEqual(ids(await call('find', { sort: '{ _id: 1 }', limit: 2, skip: 2 })), [3]);
-    assert.equal((await call('count', { filter: '{ n: 1 }' })).body.$numberInt, '1');
-    assert.equal((await call('aggregate', { pipeline: '[{ $group: { _id: null, t: { $sum: "$n" } } }]' })).body.docs[0].t.$numberInt, '6');
-    assert.ok((await call('find', { filter: '{ n: 1 }', explain: true })).body.executionStats);
-    assert.equal((await call('aggregate', { pipeline: '[{ $match: { n: 1 } }]', explain: true })).status, 200);
+  const query = (text, args, conn) => call('query', { text, ...args }, conn);
+
+  await t.test('shell queries', async () => {
+    assert.deepEqual(ids(await query('db.getCollection("c").find({ n: { $gt: 1 } }).sort({ n: -1 })')), [3, 2]);
+    assert.deepEqual(ids(await query('db.c.find({ s: { $regex: "^ab", $nin: ["abc"] } })')), [2]);
+    assert.deepEqual(ids(await query('db["c"]\n  .find({ s: /^AB/i })\n  .toArray();')), [1, 2]);
+    assert.deepEqual((await query('db.c.find({ _id: 1 }, { s: 1 })')).body.docs, [{ _id: { $numberInt: '1' }, s: 'abc' }]);
+    assert.equal((await query('db.c.findOne()')).body.docs.length, 1);
+    for (const [text, n] of [['countDocuments({ n: 1 })', 1], ['find({}).count()', 3], ['find({}).limit(2).size()', 2], ['find({}).skip(2).size()', 1], ['estimatedDocumentCount()', 3]])
+      assert.equal((await query(`db.c.${text}`)).body.docs[0].count.$numberInt, String(n), text);
+    assert.deepEqual((await query('db.c.distinct("s", { n: { $lt: 3 } })')).body.docs, [{ value: 'abc' }, { value: 'abd' }]);
+    assert.equal((await query('db.c.getIndexes()')).body.docs[0].name, '_id_');
+    for (const text of ['aggregate([{ $group: { _id: null, t: { $sum: "$n" } } }])', 'aggregate({ $group: { _id: null, t: { $sum: "$n" } } })'])
+      assert.equal((await query(`db.c.${text}`)).body.docs[0].t.$numberInt, '6');
+    assert.ok((await query('db.c.find({ n: 1 })', { explain: true })).body.docs[0].executionStats);
+    assert.equal((await query('db.c.find({ n: 1 }).explain()')).body.kind, 'explain');
+    assert.equal((await query('db.c.aggregate([{ $match: { n: 1 } }]).explain()')).body.kind, 'explain');
+  });
+
+  await t.test('paging stays inside the skip and limit of the query', async () => {
+    const page = async (text, limit, skip) => { const r = await query(text, { limit, skip }); return [ids(r), r.body.more]; };
+    const all = 'db.c.find({}).sort({ _id: 1 })', agg = 'db.c.aggregate([{ $sort: { _id: 1 } }])';
+    for (const text of [all, agg]) {
+      assert.deepEqual(await page(text, 2, 0), [[1, 2], true]);
+      assert.deepEqual(await page(text, 2, 2), [[3], false]);
+    }
+    assert.deepEqual(await page(`${all}.limit(2)`, 50, 0), [[1, 2], false]);
+    assert.deepEqual(await page(`${all}.limit(2)`, 1, 0), [[1], true]);
+    assert.deepEqual(await page(`${all}.limit(2)`, 1, 1), [[2], false]);
+    assert.deepEqual(await page(`${all}.limit(2)`, 1, 2), [[], false]);
+    assert.deepEqual(await page(`${all}.skip(1)`, 1, 1), [[3], false]);
+    const n = async text => (await call('count', { text })).body.$numberInt;
+    assert.deepEqual([await n(all), await n(`${all}.limit(2)`), await n(`${all}.skip(2)`), await n('db.c.find({ n: { $gt: 1 } }).limit(1)')], ['3', '2', '1', '1']);
+  });
+
+  await t.test('unsupported queries are refused, never ignored', async () => {
+    for (const text of ['db.c.drop()', 'db.c.deleteMany({})', 'db.c.updateOne({}, { $set: { n: 0 } })', 'db.dropDatabase()', 'db.c.find({}).forEach(1)', 'db.c.find([])',
+      'db.c.find({}, {}, {})', 'db.c.find({}).limit("x")', 'db.c.aggregate([1])', 'db.c.aggregate([], { out: 1 })', 'db.c.findOne().limit(5)', ''])
+      assert.equal((await query(text)).status, 400, text);
+    assert.equal(await coll.countDocuments(), 3);
   });
 
   await t.test('read-only connections refuse every write', async () => {
     for (const conn of ['ro', 'default']) {
       for (const [op, args] of [
         ['insert', { doc: '{ _id: 9 }' }], ['update', { before: '{ _id: 1, n: 1 }', after: '{ _id: 1, n: 9 }' }], ['delete', { before: '{ _id: 1 }' }],
-        ['aggregate', { pipeline: '[{ $out: "x" }]' }], ['aggregate', { pipeline: '[{ $merge: { into: "x" } }]' }], ['aggregate', { pipeline: '[{ "\\u0024out": "x" }]' }],
+        ['query', { text: 'db.c.aggregate([{ $out: "x" }])' }], ['query', { text: 'db.c.aggregate({ $merge: { into: "x" } })' }], ['query', { text: 'db.c.aggregate([{ "\\u0024out": "x" }])' }],
       ]) {
         const r = await call(op, args, conn);
         assert.equal(r.status, 400);
@@ -67,7 +96,7 @@ test('server', { skip: !uri && 'set MONGOPEEK_TEST_URI' }, async t => {
   });
 
   await t.test('update writes only edited fields and detects conflicts', async () => {
-    const [d] = (await call('find', { filter: '{ _id: 1 }', projection: '{ n: 1 }' })).body.docs;
+    const [d] = (await query('db.c.find({ _id: 1 }, { n: 1 })')).body.docs;
     const before = format(d);
     assert.equal((await call('update', { before, after: '{ _id: 1, n: 10.0, extra: "new" }' })).status, 200);
     assert.deepEqual(await coll.findOne({ _id: 1 }), { _id: 1, n: 10, s: 'abc', arr: [1, 2], extra: 'new' });

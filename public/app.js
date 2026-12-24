@@ -29,7 +29,6 @@ async function api(op, args) {
 
 let connections = [];
 let at = null;            // { conn, db, coll } being viewed
-let mode = 'find';
 let view = localStorage.view === 'json' ? 'json' : 'table';
 let skip = 0, more = false, docs = [], count = null, busy = false;
 let request = 0;          // increases with every query, so late answers to old ones are ignored
@@ -152,44 +151,26 @@ $('search').oninput = applySearch;
 
 // ---------- query ----------
 
-function setMode(m) {
-  mode = m;
-  for (const b of $('modes').children) b.classList.toggle('on', b.dataset.mode === m);
-  for (const f of document.querySelectorAll('[data-for]')) f.hidden = f.dataset.for !== m;
-  $('box').hidden = m === 'indexes';
-}
+// The query under the cursor runs, so several can sit in the editor.
+const typed = () => ({ ...at, text: $('text').value, cursor: $('text').selectionStart });
 
-function queryArgs() {
-  let filter = $('filter').value.trim();
-  if (/^[0-9a-f]{24}$/i.test(filter)) filter = `{ _id: ObjectId("${filter}") }`;
-  return { ...at, limit: Number($('limit').value), ...(mode === 'find'
-    ? { filter, sort: $('sort').value, projection: $('projection').value }
-    : { pipeline: $('pipeline').value }) };
-}
-
-async function run(newSkip = 0, explain = false) {
+// Paging and refreshing pass the query that produced the results, not whatever has been typed since.
+async function run(query, newSkip = 0, explain = false) {
   if (!at || !await closePanel()) return;
-  const id = ++request, args = queryArgs(), ranMode = mode;
+  const id = ++request;
   busy = true;
   showError('error');
   updateStatus();
   try {
-    const result = await api(ranMode, { ...args, explain, skip: newSkip });
+    const { coll, kind, editable, pages, ...result } = await api('query', { ...query, explain, skip: newSkip, limit: Number($('limit').value) });
     if (id !== request) return;
-    if (explain || ranMode === 'indexes') {
-      docs = explain ? [result] : result;
-      more = false; skip = 0; count = null;
-      source = { ...at, kind: explain ? 'explain' : 'indexes' };
-    } else {
-      ({ docs, more } = result);
-      skip = newSkip;
-      source = { ...at, kind: 'docs', editable: ranMode === 'find' };
-      if (ranMode !== 'find') count = null;
-      else if (newSkip === 0) {
-        count = null;
-        // Counting can be slow on a big collection, so it never holds up the results.
-        api('count', args).then(n => { if (id === request) { count = num(n); updateStatus(); } }, () => {});
-      }
+    ({ docs, more } = result);
+    skip = newSkip;
+    source = { conn: query.conn, db: query.db, coll, kind, editable, pages, query };
+    if (newSkip === 0) {
+      count = null;
+      // Counting can be slow on a big collection, so it never holds up the results.
+      if (editable) api('count', query).then(n => { if (id === request) { count = num(n); updateStatus(); } }, () => {});
     }
   } catch (e) {
     if (id !== request) return;
@@ -200,13 +181,21 @@ async function run(newSkip = 0, explain = false) {
   render();
 }
 
+function colorText() {
+  color('text', 'text-colors');
+  const { value, selectionStart } = $('text');
+  const current = value.slice(0, selectionStart).split('\n').length - 1;
+  $('lines').replaceChildren(...value.split('\n').flatMap((_, i) => [i === current ? el('b', '', String(i + 1)) : String(i + 1), '\n']));
+  $('lines').scrollTop = $('text').scrollTop;
+}
+
 function updateStatus() {
   document.body.classList.toggle('busy', busy);
   const isDocs = source?.kind === 'docs';
   $('prev').disabled = busy || skip === 0;
-  $('next').disabled = busy || !more || mode !== 'find';
+  $('next').disabled = busy || !more;
   $('view').hidden = !isDocs;
-  document.querySelector('.pager').hidden = !isDocs || !source.editable;
+  document.querySelector('.pager').hidden = !isDocs || !source.pages;
   for (const b of $('view').children) b.classList.toggle('on', b.dataset.view === view);
   $('toolbar').hidden = !at || (!busy && !docs.length);
   let text = '';
@@ -245,8 +234,7 @@ function render() {
   out.scrollTop = 0;
   if (!$('error').hidden) return out.replaceChildren();
   if (!docs.length) {
-    const filtered = mode === 'find' && $('filter').value.trim();
-    return out.replaceChildren(el('div', 'empty', el('b', '', 'No documents'), filtered ? 'Nothing matches this filter.' : 'There is nothing to show here.'));
+    return out.replaceChildren(el('div', 'empty', el('b', '', 'No documents'), 'The query ran, but nothing matched.'));
   }
   if (source.kind === 'indexes') return out.replaceChildren(indexTable());
   if (source.kind === 'explain') return out.replaceChildren(...explainView(docs[0]));
@@ -316,16 +304,17 @@ async function closePanel() {
   return true;
 }
 
-function colorDoc() {
-  const text = $('doc').value, plain = text.length > COLOR_LIMIT;
-  $('doc').classList.toggle('plain', plain);
-  $('doc-colors').replaceChildren();
-  if (!plain) highlight($('doc-colors'), text + '\n');
-  syncScroll();
+// Draws the coloured copy that sits under a textarea.
+function color(input, colors) {
+  const text = $(input).value, plain = text.length > COLOR_LIMIT;
+  $(input).classList.toggle('plain', plain);
+  $(colors).replaceChildren();
+  if (!plain) highlight($(colors), text + '\n');
+  syncScroll(input, colors);
 }
-function syncScroll() {
-  $('doc-colors').scrollTop = $('doc').scrollTop;
-  $('doc-colors').scrollLeft = $('doc').scrollLeft;
+function syncScroll(input, colors) {
+  $(colors).scrollTop = $(input).scrollTop;
+  $(colors).scrollLeft = $(input).scrollLeft;
 }
 
 function openPanel(title, text, { before, target, editable }) {
@@ -340,7 +329,7 @@ function openPanel(title, text, { before, target, editable }) {
   showError('panel-error');
   $('panel').hidden = false;
   $('doc').scrollTop = $('doc').scrollLeft = 0;
-  colorDoc();
+  color('doc', 'doc-colors');
   updateSave();
 }
 
@@ -363,14 +352,14 @@ async function write(op, args, done) {
   try {
     await api(op, { ...mine.target, ...args });
     toast(done);
-    if (panel === mine) { clearPanel(); run(skip); }
+    if (panel === mine) { clearPanel(); if (source?.pages) run(source.query, skip); }
   } catch (e) {
     if (panel === mine) showError('panel-error', e.message);
   } finally { $('delete').disabled = false; updateSave(); }
 }
 
-$('doc').oninput = () => { colorDoc(); updateSave(); };
-$('doc').onscroll = syncScroll;
+$('doc').oninput = () => { color('doc', 'doc-colors'); updateSave(); };
+$('doc').onscroll = () => syncScroll('doc', 'doc-colors');
 $('save').onclick = () => panel.before === null
   ? write('insert', { doc: $('doc').value }, 'Document inserted')
   : write('update', { before: panel.before, after: $('doc').value }, 'Changes saved');
@@ -390,31 +379,21 @@ $('insert').onclick = async () => {
 
 // ---------- wiring ----------
 
-$('modes').onclick = async e => {
-  const m = e.target.dataset.mode;
-  if (!m || !await closePanel()) return;
-  setMode(m);
-  if (m !== 'aggregate') return run();
-  // The pipeline waits for Run, so clear what the other tab was showing.
-  request++;
-  busy = false; docs = []; source = null; more = false; skip = 0; count = null;
-  showError('error');
-  updateStatus();
-  $('results').replaceChildren(el('div', 'empty', el('b', '', 'Ready to run'), 'Results of the pipeline will appear here.'));
-  $('pipeline').focus();
-};
-$('query').onsubmit = e => { e.preventDefault(); run(); };
-$('explain').onclick = () => run(0, true);
-$('limit').onchange = () => { if (mode === 'find') run(); };
-$('prev').onclick = () => run(Math.max(0, skip - Number($('limit').value)));
-$('next').onclick = () => run(skip + docs.length);
+$('query').onsubmit = e => { e.preventDefault(); run(typed()); };
+$('explain').onclick = () => run(typed(), 0, true);
+$('indexes').onclick = () => run({ ...at, text: `db.getCollection(${JSON.stringify(at.coll)}).getIndexes()` });
+$('limit').onchange = () => { if (source?.pages) run(source.query); };
+$('prev').onclick = () => run(source.query, Math.max(0, skip - Number($('limit').value)));
+$('next').onclick = () => run(source.query, skip + docs.length);
 $('view').onclick = async e => {
   const v = e.target.closest('button')?.dataset.view;
   if (!v || v === view || !await closePanel()) return;
   localStorage.view = view = v;
   render();
 };
-$('filter').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) { e.preventDefault(); run(); } };
+$('text').oninput = colorText;
+$('text').onscroll = () => { syncScroll('text', 'text-colors'); $('lines').scrollTop = $('text').scrollTop; };
+document.addEventListener('selectionchange', () => { if (document.activeElement === $('text')) colorText(); });
 
 $('theme').onclick = () => {
   const root = document.documentElement;
@@ -444,7 +423,7 @@ addEventListener('keydown', e => {
   const cmd = e.metaKey || e.ctrlKey;
   if (e.key === 'Escape' && panel) closePanel();
   else if (cmd && e.key === 's') { e.preventDefault(); if (panel && !$('save').disabled) $('save').click(); }
-  else if (cmd && e.key === 'Enter' && at && !$('panel').contains(e.target)) { e.preventDefault(); run(); }
+  else if (cmd && e.key === 'Enter' && at && !$('panel').contains(e.target)) { e.preventDefault(); run(typed()); }
   else if (e.key === '/' && !cmd && !e.target.closest('input, textarea, select')) {
     e.preventDefault();
     document.body.classList.remove('no-sidebar');
@@ -468,15 +447,15 @@ async function openFromHash() {
   $('insert').hidden = c.readOnly;
   $('home').hidden = true;
   $('query').hidden = false;
-  for (const id of ['filter', 'sort', 'projection']) $(id).value = '';
+  $('text').value = `db.getCollection(${JSON.stringify(coll)}).find({})\n`;
+  colorText();
   for (const { colls } of dbNodes) for (const b of colls ?? []) b.classList.toggle('on', b.dataset.hash === hash);
   // Back, forward and links can land in a closed part of the tree. A connection opened for the first time opens its database itself.
   const inTree = dbNodes.find(n => n.conn === conn && n.name === db);
   for (const b of [c.button, inTree?.button]) if (b?.ariaExpanded === 'false') b.click();
   docs = []; more = false; skip = 0; count = null; source = null;
   $('results').replaceChildren();
-  setMode('find');
-  run();
+  run(typed());
 }
 addEventListener('hashchange', openFromHash);
 

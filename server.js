@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
-import { MongoClient, BSON } from 'mongodb';
-import { parse } from './parse.js';
+import { MongoClient, ObjectId, BSON } from 'mongodb';
+import { parse, parseQuery } from './parse.js';
 
 const PORT = Number(process.env.PORT || 4321);
 const MAX_TIME = 30_000;
@@ -32,11 +32,71 @@ function parseObject(text, what) {
   return v;
 }
 
-function parsePipeline(text) {
-  let v;
-  try { v = parse(text?.trim() || '[]'); } catch (e) { throw new Error(`Pipeline: ${e.message}`); }
-  if (!Array.isArray(v) || !v.every(isObject)) throw new Error('Pipeline must be an array of stages, like [{ $match: {} }]');
-  return v;
+// Turns the parsed calls into one plain description of what to read.
+function readQuery(text, cursor) {
+  const { coll, calls: [{ name, args }, ...chain] } = parseQuery(text ?? '', cursor);
+  const object = (v, what) => {
+    if (v === undefined || v === null) return {};
+    if (!isObject(v)) throw new Error(`${what} must be an object, like { name: "x" }`);
+    return v;
+  };
+  const filterOf = v => v instanceof ObjectId ? { _id: v } : object(v, 'The filter');
+  const whole = (v, what) => {
+    const n = Number(v);
+    if (v === undefined || !Number.isSafeInteger(n) || n < 0) throw new Error(`${what}() needs a whole number`);
+    return n;
+  };
+  const q = { coll, method: name, filter: {}, options: {}, skip: 0, limit: 0, explain: null };
+  let allowed = 2;
+  switch (name) {
+    case 'findOne': q.limit = 1;   // falls through
+    case 'find':
+      q.method = 'find';
+      q.filter = filterOf(args[0]);
+      if (args[1]) q.options.projection = object(args[1], 'The projection');
+      break;
+    case 'aggregate': {
+      const list = Array.isArray(args[0]);
+      q.pipeline = list ? args[0] : args;
+      if (!list) allowed = Infinity;
+      if (!q.pipeline.every(isObject)) throw new Error('aggregate() needs an array of stages, like [{ $match: {} }]');
+      for (const [k, v] of Object.entries(list ? object(args[1], 'The options') : {})) {
+        if (!['allowDiskUse', 'hint', 'collation', 'let'].includes(k)) throw new Error(`The aggregate option "${k}" is not supported`);
+        q.options[k] = v;
+      }
+      break;
+    }
+    case 'count': case 'countDocuments': q.method = 'count'; q.filter = filterOf(args[0]); allowed = 1; break;
+    case 'estimatedDocumentCount': q.method = 'count'; allowed = 0; break;
+    case 'distinct':
+      if (typeof args[0] !== 'string') throw new Error('distinct() needs a field name in quotes');
+      q.field = args[0];
+      q.filter = filterOf(args[1]);
+      break;
+    case 'getIndexes': allowed = 0; break;
+    default: throw new Error(`${name}() is not supported. You can use find, findOne, aggregate, countDocuments, distinct and getIndexes`);
+  }
+  if (args.length > allowed) throw new Error(`Too many arguments for ${name}()`);
+
+  for (const { name: m, args: [a] } of chain) {
+    if (m === 'toArray' || m === 'pretty') continue;
+    const finds = name === 'find', reads = finds || name === 'aggregate';
+    if (m === 'explain' && (reads || name === 'findOne')) {
+      q.explain = a === undefined ? 'default' : String(a);
+      if (!['default', 'queryPlanner', 'executionStats', 'allPlansExecution'].includes(q.explain)) throw new Error(`Unknown explain mode "${q.explain}"`);
+    } else if (m === 'sort' && finds) q.options.sort = object(a, 'The sort');
+    else if ((m === 'projection' || m === 'project') && finds) q.options.projection = object(a, 'The projection');
+    else if (m === 'limit' && finds) q.limit = whole(a, m);
+    else if (m === 'skip' && finds) q.skip = whole(a, m);
+    else if (m === 'collation' && reads) q.options.collation = object(a, 'The collation');
+    else if (m === 'hint' && reads) q.options.hint = typeof a === 'string' ? a : object(a, 'The hint');
+    else if (m === 'allowDiskUse' && reads) q.options.allowDiskUse = a !== false;
+    else if ((m === 'count' || m === 'size') && finds) {
+      q.method = 'count';
+      if (m === 'count') q.skip = q.limit = 0;   // as in the shell, only size() respects them
+    } else throw new Error(`.${m}() is not supported after ${name}()`);
+  }
+  return q;
 }
 
 // Reads one document past the limit, so we know whether there is another page.
@@ -76,33 +136,64 @@ async function handle(r) {
     return list.map(c => ({ name: c.name, type: c.type })).sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  const coll = db.collection(r.coll);
   const limit = Math.min(Math.max(Math.trunc(r.limit) || 50, 1), MAX_DOCS);
+  const skip = Math.max(Math.trunc(r.skip) || 0, 0);
   // Keep the exact BSON types: without this, a double 3.0 would come back as the int 3.
   const exact = { promoteValues: false, bsonRegExp: true };
 
+  if (r.op === 'query' || r.op === 'count') {
+    const q = readQuery(r.text, r.cursor);
+    const coll = db.collection(q.coll);
+    const options = { ...q.options, maxTimeMS: MAX_TIME };
+    const { hint, collation } = q.options;
+    const count = async () => {
+      if (Object.keys(q.filter).length || hint) return coll.countDocuments(q.filter, {
+        maxTimeMS: MAX_TIME, ...(hint && { hint }), ...(collation && { collation }), ...(q.skip && { skip: q.skip }), ...(q.limit && { limit: q.limit }),
+      });
+      const n = Math.max(await coll.estimatedDocumentCount({ maxTimeMS: MAX_TIME }) - q.skip, 0);
+      return q.limit ? Math.min(n, q.limit) : n;
+    };
+    if (r.op === 'count') return count();
+
+    // "pages" means it is safe and useful to run the same query again for another page.
+    const result = { coll: q.coll, kind: 'docs', docs: [], more: false, editable: false, pages: false };
+    const explain = q.explain ?? (r.explain ? 'default' : null);
+    if (explain && q.method !== 'find' && q.method !== 'aggregate') throw new Error('Explain works with find and aggregate');
+    switch (q.method) {
+      case 'find': {
+        // The query's own skip and limit bound the whole result; pages move inside it.
+        const size = q.limit ? Math.min(limit, Math.max(q.limit - skip, 0)) : limit;
+        if (explain) {
+          const plan = await coll.find(q.filter, { ...options, skip: q.skip, limit: size }).explain(explain === 'default' ? 'executionStats' : explain);
+          return { ...result, kind: 'explain', docs: [plan] };
+        }
+        if (!size) return { ...result, editable: true, pages: true };
+        const page = await take(coll.find(q.filter, { ...options, ...exact, skip: q.skip + skip, limit: size + 1 }), size);
+        if (q.limit && skip + size >= q.limit) page.more = false;
+        return { ...result, ...page, editable: true, pages: true };
+      }
+      case 'aggregate': {
+        const writes = q.pipeline.some(s => '$out' in s || '$merge' in s);
+        if (writes) needWrite();
+        const aggOptions = { allowDiskUse: true, ...options };
+        if (explain) {
+          const plan = await coll.aggregate(q.pipeline, aggOptions).explain(explain === 'default' ? 'queryPlanner' : explain);
+          return { ...result, kind: 'explain', docs: [plan] };
+        }
+        const stages = writes ? q.pipeline : [...q.pipeline, { $skip: skip }, { $limit: limit + 1 }];
+        return { ...result, ...await take(coll.aggregate(stages, { ...aggOptions, ...exact }), limit), pages: !writes };
+      }
+      case 'distinct': {
+        const values = await coll.distinct(q.field, q.filter, { maxTimeMS: MAX_TIME, ...exact });
+        return { ...result, docs: values.slice(skip, skip + limit).map(value => ({ value })), more: values.length > skip + limit, pages: true };
+      }
+      case 'count': return { ...result, docs: [{ count: await count() }] };
+      case 'getIndexes': return { ...result, kind: 'indexes', docs: await coll.indexes() };
+    }
+  }
+
+  const coll = db.collection(r.coll);
   switch (r.op) {
-    case 'find': {
-      const filter = parseObject(r.filter, 'Filter');
-      const options = { sort: parseObject(r.sort, 'Sort'), projection: parseObject(r.projection, 'Projection'), maxTimeMS: MAX_TIME };
-      if (r.explain) return coll.find(filter, { ...options, limit }).explain('executionStats');
-      const skip = Math.max(Math.trunc(r.skip) || 0, 0);
-      return take(coll.find(filter, { ...options, ...exact, skip, limit: limit + 1 }), limit);
-    }
-    case 'count': {
-      const filter = parseObject(r.filter, 'Filter');
-      return Object.keys(filter).length
-        ? coll.countDocuments(filter, { maxTimeMS: MAX_TIME })
-        : coll.estimatedDocumentCount({ maxTimeMS: MAX_TIME });
-    }
-    case 'aggregate': {
-      const pipeline = parsePipeline(r.pipeline);
-      if (pipeline.some(s => '$out' in s || '$merge' in s)) needWrite();
-      const options = { maxTimeMS: MAX_TIME, allowDiskUse: true };
-      if (r.explain) return coll.aggregate(pipeline, options).explain('queryPlanner');
-      return take(coll.aggregate(pipeline, { ...options, ...exact }), limit);
-    }
-    case 'indexes': return coll.indexes();
     case 'insert': {
       needWrite();
       if (!r.doc?.trim()) throw new Error('Nothing to insert');

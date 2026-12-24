@@ -60,28 +60,15 @@
   </section>
 
   <form id="query" hidden>
-    <div class="tabs" id="modes">
-      <button type="button" data-mode="find">Documents</button>
-      <button type="button" data-mode="aggregate">Aggregation</button>
-      <button type="button" data-mode="indexes">Indexes</button>
-    </div>
-    <div class="editor-box" id="box">
-      <div data-for="find">
-        <label class="field"><span>Filter</span><textarea id="filter" rows="1" spellcheck="false" placeholder='{ status: "active" }  or paste an ObjectId'></textarea></label>
-        <div class="split">
-          <label class="field"><span>Sort</span><input id="sort" spellcheck="false" autocomplete="off" placeholder="{ _id: -1 }"></label>
-          <label class="field"><span>Fields</span><input id="projection" spellcheck="false" autocomplete="off" placeholder="{ name: 1 }"></label>
-        </div>
-      </div>
-      <div data-for="aggregate">
-        <textarea id="pipeline" rows="8" spellcheck="false" aria-label="Aggregation pipeline">[
-  { $match: {} },
-  { $limit: 20 }
-]</textarea>
+    <div class="editor-box">
+      <div class="code" id="editor">
+        <pre id="lines" aria-hidden="true"></pre><pre id="text-colors" aria-hidden="true"></pre>
+        <textarea id="text" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Query"></textarea>
       </div>
       <div class="run-row">
-        <label class="limit">Limit <select id="limit"><option>20<option selected>50<option>100<option>500<option>1000</select></label>
+        <label class="limit"><span>Page size</span><select id="limit" aria-label="Page size"><option>20<option selected>50<option>100<option>500<option>1000</select></label>
         <span class="gap"></span>
+        <button type="button" class="ghost" id="indexes">Indexes</button>
         <button type="button" class="ghost" id="explain">Explain</button>
         <button class="primary" id="run"><svg><use href="#i-play"/></svg>Run<kbd>⌘↵</kbd></button>
       </div>

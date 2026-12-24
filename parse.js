@@ -1,4 +1,5 @@
-// Parses mongosh-style literals ({ _id: ObjectId("..."), n: { $gt: 5 } }) straight into BSON values.
+// Parses mongosh-style literals ({ _id: ObjectId("..."), n: { $gt: 5 } }) straight into BSON values,
+// and queries (db.getCollection("users").find({}).limit(5)) into a collection name and a list of calls.
 // It is a parser, not eval: nothing the user types is ever executed.
 import { ObjectId, Int32, Double, Long, Decimal128, Binary, UUID, Timestamp, MinKey, MaxKey, BSONRegExp } from 'mongodb';
 
@@ -8,7 +9,7 @@ const REGEX = /\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([a-z]*)/y;
 const SPACE = /(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/y;
 const ESCAPES = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', 0: '\0' };
 
-export function parse(text) {
+function reader(text) {
   let i = 0;
 
   function fail(message) {
@@ -71,14 +72,18 @@ export function parse(text) {
     return d;
   }
 
-  function call(name) {
+  function argList() {
     const args = [];
     expect('(');
     while (!eat(')')) {
       args.push(value());
       if (!eat(',')) { expect(')'); break; }
     }
-    const [a, b] = args;
+    return args;
+  }
+
+  function call(name) {
+    const args = argList(), [a, b] = args;
     switch (name) {
       case 'ObjectId': case 'ObjectID':
         if (a !== undefined && !(typeof a === 'string' && /^[0-9a-f]{24}$/i.test(a))) fail('ObjectId needs 24 hex characters');
@@ -164,8 +169,61 @@ export function parse(text) {
     return call(word);
   }
 
-  const result = value();
-  skip();
-  if (i < text.length) fail(`Unexpected "${text[i]}"`);
-  return result;
+  // db.getCollection("a.b").find({}).limit(5), db.a.b.find({}) and db["a.b"].find({}) all work.
+  function statement() {
+    const start = i, names = [], calls = [];
+    if (match(WORD)?.[0] !== 'db') { i = start; fail('Expected a query like db.getCollection("users").find({})'); }
+    let end;
+    for (;;) {
+      end = i;
+      if (!names.length && eat('[')) {
+        skip();
+        if (text[i] !== '"' && text[i] !== "'") fail('Expected a collection name in quotes');
+        names.push(string());
+        expect(']');
+      } else if (eat('.')) {
+        skip();
+        const name = (match(WORD) ?? (calls.length ? null : match(/\w+/y)) ?? fail('Expected a name after "."'))[0];
+        skip();
+        if (text[i] !== '(') {
+          if (calls.length) fail(`Expected "(" after ${name}`);
+          names.push(name);
+        } else if (name === 'getCollection' && !names.length) {
+          const [coll] = argList();
+          if (typeof coll !== 'string' || !coll) fail('getCollection needs a name in quotes');
+          names.push(coll);
+        } else if (!names.length) fail(`db.${name}() is not supported. Start with db.getCollection("name")`);
+        else calls.push({ name, args: argList() });
+      } else break;
+    }
+    if (!calls.length) fail('Expected a call like .find({})');
+    if (!eat(';') && i < text.length && !text.slice(end, i).includes('\n')) fail(`Unexpected "${text[i]}"`);
+    return { coll: names.join('.'), calls };
+  }
+
+  return {
+    literal() {
+      const result = value();
+      skip();
+      if (i < text.length) fail(`Unexpected "${text[i]}"`);
+      return result;
+    },
+    // Several queries can sit in the editor. The one to run is the last that starts at or before the cursor.
+    query(cursor) {
+      let found = null;
+      for (;;) {
+        skip();
+        if (i >= text.length) break;
+        const line = text.lastIndexOf('\n', i) + 1;
+        const start = text.slice(line, i).trim() ? i : line;
+        if (found && start > cursor) break;
+        found = statement();
+      }
+      if (!found) throw new Error('Write a query like db.getCollection("users").find({})');
+      return found;
+    },
+  };
 }
+
+export const parse = text => reader(text).literal();
+export const parseQuery = (text, cursor = 0) => reader(text).query(cursor);

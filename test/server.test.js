@@ -109,7 +109,22 @@ test('server', { skip: !uri && 'set MONGOPEEK_TEST_URI' }, async t => {
     assert.equal('extra' in await coll.findOne({ _id: 1 }), false);
   });
 
+  await t.test('views and missing collections are told apart', async () => {
+    await client.db(db).createCollection('v', { viewOn: 'c', pipeline: [] });
+    const about = async text => { const { type, editable } = (await query(text)).body; return [type, editable]; };
+    assert.deepEqual(await about('db.c.find({})'), ['collection', true]);
+    assert.deepEqual(await about('db.v.find({})'), ['view', false]);
+    assert.deepEqual(await about('db.nope.find({})'), ['missing', true]);
+    await client.db(db).dropCollection('v');
+  });
+
+  await t.test('opening a collection never writes', async () => {
+    assert.match((await query('db.c.aggregate([{ $out: "x" }])', { auto: true })).body.error, /Press Run/);
+    assert.equal((await client.db(db).listCollections({ name: 'x' }).toArray()).length, 0);
+  });
+
   await t.test('insert and delete', async () => {
+    assert.match((await call('insert', { doc: '{ _id: 1 }' })).body.error, /another document already has {"_id":1}/);
     assert.equal((await call('insert', { doc: '{ _id: 4 }' })).status, 200);
     assert.equal((await call('delete', { before: '{ _id: 4 }' })).status, 200);
     assert.equal(await coll.countDocuments(), 3);

@@ -48,18 +48,6 @@
     <button type="button" id="insert" hidden><svg><use href="#i-plus"/></svg>Insert</button>
   </header>
 
-  <section id="home">
-    <svg><use href="#i-logo"/></svg>
-    <h1>Pick a collection</h1>
-    <p>Open a connection in the sidebar to see its databases.</p>
-    <dl>
-      <dt><kbd>/</kbd></dt><dd>Filter the sidebar</dd>
-      <dt><kbd>⌘</kbd> <kbd>click</kbd></dt><dd>Open a collection in a new tab</dd>
-      <dt><kbd>⌘</kbd> <kbd>↵</kbd></dt><dd>Run the query</dd>
-      <dt><kbd>⌘</kbd> <kbd>S</kbd></dt><dd>Save the open document</dd>
-    </dl>
-  </section>
-
   <form id="query" hidden>
     <div class="editor-box">
       <div class="code" id="editor">
@@ -78,10 +66,22 @@
 
   <div id="error" class="alert" role="alert" hidden><svg><use href="#i-alert"/></svg><span></span></div>
 
+  <section id="home">
+    <svg><use href="#i-logo"/></svg>
+    <h1>Pick a collection</h1>
+    <p>Open a connection in the sidebar to see its databases.</p>
+    <dl>
+      <dt><kbd>/</kbd></dt><dd>Filter the sidebar</dd>
+      <dt><kbd>⌘</kbd> <kbd>click</kbd></dt><dd>Open a collection in a new tab</dd>
+      <dt><kbd>⌘</kbd> <kbd>↵</kbd></dt><dd>Run the query</dd>
+      <dt><kbd>⌘</kbd> <kbd>S</kbd></dt><dd>Save the open document</dd>
+    </dl>
+  </section>
+
   <div id="toolbar" hidden>
     <span id="status" role="status"></span>
     <span class="gap"></span>
-    <div class="segmented" id="view">
+    <div class="segmented" id="view" role="group" aria-label="Show results as">
       <button type="button" data-view="table"><svg><use href="#i-table"/></svg>Table</button>
       <button type="button" data-view="json"><svg><use href="#i-json"/></svg>JSON</button>
     </div>
@@ -90,7 +90,7 @@
       <button type="button" class="icon" id="next" title="Next page" aria-label="Next page"><svg><use href="#i-chevron"/></svg></button>
     </div>
   </div>
-  <div id="results"></div>
+  <div id="results" role="region" aria-label="Results" tabindex="0"></div>
 </main>
 
 <aside id="panel" aria-labelledby="panel-title" hidden>

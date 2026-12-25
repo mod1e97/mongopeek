@@ -155,6 +155,9 @@ async function handle(r) {
       return q.limit ? Math.min(n, q.limit) : n;
     };
     if (r.op === 'count') return count();
+    // Runs next to the query, so it adds no waiting. A user who may not list collections still gets results.
+    const listed = db.listCollections({ name: q.coll }, { nameOnly: true }).toArray().catch(() => null);
+    const typeOf = async () => { const list = await listed; return !list ? 'collection' : list[0]?.type ?? 'missing'; };
 
     // "pages" means it is safe and useful to run the same query again for another page.
     const result = { coll: q.coll, kind: 'docs', docs: [], more: false, editable: false, pages: false };
@@ -166,16 +169,18 @@ async function handle(r) {
         const size = q.limit ? Math.min(limit, Math.max(q.limit - skip, 0)) : limit;
         if (explain) {
           const plan = await coll.find(q.filter, { ...options, skip: q.skip, limit: size }).explain(explain === 'default' ? 'executionStats' : explain);
-          return { ...result, kind: 'explain', docs: [plan] };
+          return { ...result, kind: 'explain', docs: [plan], onlyPage: !q.limit || size < q.limit };
         }
-        if (!size) return { ...result, editable: true, pages: true };
+        if (!size) return { ...result, pages: true };
         const page = await take(coll.find(q.filter, { ...options, ...exact, skip: q.skip + skip, limit: size + 1 }), size);
         if (q.limit && skip + size >= q.limit) page.more = false;
-        return { ...result, ...page, editable: true, pages: true };
+        const type = await typeOf();
+        return { ...result, ...page, type, editable: type !== 'view', pages: true };
       }
       case 'aggregate': {
         const writes = q.pipeline.some(s => '$out' in s || '$merge' in s);
         if (writes) needWrite();
+        if (writes && r.auto) throw new Error('This query writes to a collection, so it does not run by itself. Press Run to run it.');
         const aggOptions = { allowDiskUse: true, ...options };
         if (explain) {
           const plan = await coll.aggregate(q.pipeline, aggOptions).explain(explain === 'default' ? 'queryPlanner' : explain);
@@ -186,9 +191,9 @@ async function handle(r) {
       }
       case 'distinct': {
         const values = await coll.distinct(q.field, q.filter, { maxTimeMS: MAX_TIME, ...exact });
-        return { ...result, docs: values.slice(skip, skip + limit).map(value => ({ value })), more: values.length > skip + limit, pages: true };
+        return { ...result, kind: 'values', docs: values.slice(skip, skip + limit).map(value => ({ value })), more: values.length > skip + limit, total: values.length, pages: true };
       }
-      case 'count': return { ...result, docs: [{ count: await count() }] };
+      case 'count': return { ...result, kind: 'count', docs: [{ count: await count() }] };
       case 'getIndexes': return { ...result, kind: 'indexes', docs: await coll.indexes() };
     }
   }
@@ -276,6 +281,7 @@ const server = http.createServer(async (req, res) => {
       const hint = connections.find(c => c.name === r.conn)?.hint;
       error = `Cannot reach "${r.conn}".${hint ? ` ${hint}` : ''} (${e.message})`;
     }
+    if (e.code === 11000 && e.keyValue) error = `Not saved: another document already has ${BSON.EJSON.stringify(e.keyValue)}, and the index on ${Object.keys(e.keyPattern).join(', ')} is unique.`;
     send(400, 'application/json', JSON.stringify({ error }));
   }
 });

@@ -33,7 +33,8 @@ let view = localStorage.view === 'json' ? 'json' : 'table';
 let skip = 0, more = false, docs = [], count = null, busy = false;
 let request = 0;          // increases with every query, so late answers to old ones are ignored
 let panel = null;         // { before } when editing, { before: null } when inserting
-let source = null;        // where the results came from; kind is 'docs', 'indexes' or 'explain'
+let source = null;        // where the results came from; kind is 'docs', 'values', 'count', 'indexes' or 'explain'
+const views = new Set();  // hashes of collections known to be views, which can't be written to
 
 // Extended JSON wraps numbers, for example {"$numberInt": "5"}
 const num = v => Number(v?.$numberInt ?? v?.$numberLong ?? v?.$numberDouble ?? v);
@@ -95,6 +96,7 @@ function toggleNode(button, box, load, open) {
   if (open) button.click();
 }
 
+const markCurrent = b => { b.ariaCurrent = b.dataset.hash === location.hash ? 'page' : null; };
 const colorOf = c => c.color === 'red' || c.color === 'green' ? c.color : '';
 
 // A pinned database has two nodes: one in the pinned section and one under its connection.
@@ -110,6 +112,8 @@ function dbNode(c, db, pinned) {
     if (rest.length === pins.length) rest.push([c.name, db]);
     localStorage.pinned = JSON.stringify(rest);
     drawPins();
+    // Unpinning removes the node that had the focus.
+    if (!pin.isConnected) (dbNodes.find(n => n.conn === c.name && n.name === db)?.button ?? c.button).focus();
   };
   const entry = { conn: c.name, name: db, node: el('div', 'db-node', button, pin, box), button, pin, pinned, colls: null };
   dbNodes.push(entry);
@@ -118,14 +122,14 @@ function dbNode(c, db, pinned) {
     if (!colls.length) return [el('div', 'note', 'No collections')];
     return entry.colls = colls.map(({ name, type }) => {
       const b = treeButton('coll', 'coll', name);
-      if (type === 'view') b.append(el('span', 'tag', 'View'));
       b.dataset.hash = hashOf({ conn: c.name, db, coll: name });
+      if (type === 'view') { b.append(el('span', 'tag', 'View')); views.add(b.dataset.hash); }
       b.onclick = e => {
         if (e.metaKey || e.ctrlKey) return window.open(b.dataset.hash);
         location.hash = b.dataset.hash;
         if (innerWidth <= 640) document.body.classList.add('no-sidebar');
       };
-      b.classList.toggle('on', b.dataset.hash === location.hash);
+      markCurrent(b);
       return b;
     });
   }, at?.conn === c.name && at.db === db && (pinned || !isPinned(c.name, db)));
@@ -164,25 +168,30 @@ function connNode(c) {
     drawPins();
     return nodes;
   }, at?.conn === c.name && !isPinned(at.conn, at.db) || connections.length === 1);
-  return el('div', '', button, box);
+  return c.node = el('div', '', button, box);
 }
 
-const noMatch = el('div', 'note', 'Nothing matches. Only databases you have opened are searched for collections.');
+const noMatch = el('div', 'note', 'Nothing matches. Collections are only found in databases you have opened.');
 function applySearch() {
   const s = $('search').value.trim().toLowerCase();
-  let shown = 0, pins = 0;
-  for (const { name, node, colls, pinned } of dbNodes) {
-    const dbMatches = name.toLowerCase().includes(s);
+  const connMatches = Object.fromEntries(connections.map(c => [c.name, c.name.toLowerCase().includes(s)]));
+  const open = { ...connMatches };
+  let pins = 0;
+  for (const { conn, name, node, colls, pinned } of dbNodes) {
+    const dbMatches = connMatches[conn] || name.toLowerCase().includes(s);
     let any = dbMatches;
     for (const b of colls ?? []) {
       b.hidden = !dbMatches && !b.title.toLowerCase().includes(s);
       any ||= !b.hidden;
     }
     node.hidden = !any;
-    if (any) { shown++; if (pinned) pins++; }
+    if (any && pinned) pins++;
+    if (any && !pinned) open[conn] = true;
   }
+  for (const c of connections) c.node.hidden = !open[c.name];
   pinBox.hidden = !pins;
-  noMatch.hidden = !dbNodes.length || shown > 0;
+  $('connections').hidden = !Object.values(open).includes(true);
+  noMatch.hidden = !$('connections').hidden || pins > 0;
 }
 $('search').oninput = applySearch;
 
@@ -194,28 +203,30 @@ const typed = () => ({ ...at, text: $('text').value, cursor: $('text').selection
 // Paging and refreshing pass the query that produced the results, not whatever has been typed since.
 async function run(query, newSkip = 0, explain = false) {
   if (!at || !await closePanel()) return;
-  const id = ++request;
+  const id = ++request, again = query === source?.query, stay = again && newSkip === skip;
   busy = true;
   showError('error');
   updateStatus();
   try {
-    const { coll, kind, editable, pages, ...result } = await api('query', { ...query, explain, skip: newSkip, limit: Number($('limit').value) });
+    const { docs: found, more: hasMore, total, ...about } = await api('query', { ...query, explain, skip: newSkip, limit: Number($('limit').value) });
     if (id !== request) return;
-    ({ docs, more } = result);
-    skip = newSkip;
-    source = { conn: query.conn, db: query.db, coll, kind, editable, pages, query };
+    docs = found; more = hasMore; skip = newSkip;
+    source = { conn: query.conn, db: query.db, ...about, query };
+    if (source.type === 'view') { views.add(hashOf(source)); updateWritable(); }
     if (newSkip === 0) {
-      count = null;
+      count = total === undefined ? null : num(total);
       // Counting can be slow on a big collection, so it never holds up the results.
-      if (editable) api('count', query).then(n => { if (id === request) { count = num(n); updateStatus(); } }, () => {});
+      if (source.kind === 'docs' && source.pages && source.type) api('count', query).then(n => { if (id === request) { count = num(n); updateStatus(); } }, () => {});
     }
   } catch (e) {
     if (id !== request) return;
-    docs = []; more = false; count = null; source = null;
+    busy = false;
     showError('error', e.message);
+    if (again) return updateStatus();   // another page or a refresh failed: the loaded documents are still good
+    docs = []; more = false; count = null; source = null;
   }
   busy = false;
-  render();
+  render(stay);
 }
 
 function colorText() {
@@ -224,22 +235,37 @@ function colorText() {
   const current = value.slice(0, selectionStart).split('\n').length - 1;
   $('lines').replaceChildren(...value.split('\n').flatMap((_, i) => [i === current ? el('b', '', String(i + 1)) : String(i + 1), '\n']));
   $('lines').scrollTop = $('text').scrollTop;
+  // Kept for this browser tab, so going back or reloading doesn't lose what was typed.
+  if (at) try { sessionStorage[hashOf(at)] = JSON.stringify([value, selectionStart]); } catch {}
 }
 
+let slowTimer;
 function updateStatus() {
   document.body.classList.toggle('busy', busy);
-  const isDocs = source?.kind === 'docs';
-  $('prev').disabled = busy || skip === 0;
-  $('next').disabled = busy || !more;
+  $('results').inert = busy;
+  clearTimeout(slowTimer);
+  if (busy) {
+    // Most queries answer at once. Leave everything in place for those, so nothing flickers.
+    slowTimer = setTimeout(() => {
+      $('status').textContent = 'Running…';
+      $('toolbar').hidden = false;
+      if (!source) $('view').hidden = document.querySelector('.pager').hidden = true;
+    }, 150);
+    return;
+  }
+  const kind = source?.kind, isDocs = kind === 'docs' || kind === 'values';
+  // Not "disabled", which would drop the keyboard focus on reaching the last page.
+  $('prev').ariaDisabled = String(skip === 0);
+  $('next').ariaDisabled = String(!more);
   $('view').hidden = !isDocs;
   document.querySelector('.pager').hidden = !isDocs || !source.pages;
-  for (const b of $('view').children) b.classList.toggle('on', b.dataset.view === view);
-  $('toolbar').hidden = !at || (!busy && !docs.length);
+  for (const b of $('view').children) b.ariaPressed = String(b.dataset.view === view);
+  $('toolbar').hidden = !docs.length;
   let text = '';
-  if (busy) text = 'Running…';
-  else if (source?.kind === 'indexes') text = `${docs.length} ${docs.length === 1 ? 'index' : 'indexes'}`;
-  else if (source?.kind === 'explain') text = 'Query plan';
-  else if (docs.length) text = `${(skip + 1).toLocaleString()}–${(skip + docs.length).toLocaleString()}` + (count !== null ? ` of ${count.toLocaleString()}` : more ? ' (more available)' : '');
+  if (kind === 'indexes') text = `${docs.length} ${docs.length === 1 ? 'index' : 'indexes'}`;
+  else if (kind === 'explain') text = source.onlyPage ? `Query plan for one page of ${$('limit').value}` : 'Query plan';
+  else if (kind === 'count') text = 'Count';
+  else if (docs.length) text = `${(skip + 1).toLocaleString()}–${(skip + docs.length).toLocaleString()}` + (count !== null ? ` of ${count.toLocaleString()}` : more ? ' (more available)' : '') + (kind === 'values' ? ' values' : '');
   $('status').textContent = text;
 }
 
@@ -258,41 +284,58 @@ function cell(v) {
   return el('td', 't-nested', keys.length ? `{ ${keys.slice(0, 5).join(', ')}${keys.length > 5 ? ', …' : ''} }` : '{ }');
 }
 
-function table(columns, rows) {
-  return el('table', '', el('thead', '', el('tr', '', ...columns.map(c => el('th', '', c)))), el('tbody', '', ...rows));
+function table(columns, rows, numeric = new Set()) {
+  return el('table', '', el('thead', '', el('tr', '', ...columns.map(c => el('th', numeric.has(c) ? 'num' : '', c)))), el('tbody', '', ...rows));
 }
 
 // Colouring makes a span per token, so past this many characters the rest stays plain.
 const COLOR_LIMIT = 400_000;
 
-function render() {
+function render(keepScroll) {
   updateStatus();
+  document.body.classList.remove('opening');
   const out = $('results');
-  out.scrollTop = 0;
-  if (!$('error').hidden) return out.replaceChildren();
+  if (!keepScroll) out.scrollTop = 0;
+  if (!source) return out.replaceChildren();
   if (!docs.length) {
-    return out.replaceChildren(el('div', 'empty', el('b', '', 'No documents'), 'The query ran, but nothing matched.'));
+    const [title, text] = source.type === 'missing' ? ['No such collection', `${source.db} has no collection named ${source.coll}.`]
+      : ['No documents', 'The query ran, but nothing matched.'];
+    return out.replaceChildren(el('div', 'empty', el('b', '', title), text));
   }
   if (source.kind === 'indexes') return out.replaceChildren(indexTable());
   if (source.kind === 'explain') return out.replaceChildren(...explainView(docs[0]));
 
-  const openable = (node, d) => {
-    node.tabIndex = 0;
-    node.onclick = () => { if (!String(getSelection())) openDoc(d, node); };
-    node.onkeydown = e => { if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) openDoc(d, node); };
+  // The whole node takes clicks. The keyboard and screen readers get a button that isn't drawn, so the text stays selectable.
+  const openable = (node, d, i) => {
+    const open = el('button', 'open');
+    open.type = 'button';
+    open.ariaLabel = `Open document ${skip + i + 1}`;
+    (node.cells?.[0] ?? node).prepend(open);
+    node.classList.add('openable');
+    node.onclick = e => { if (e.target === open || !String(getSelection())) openDoc(d, node); };
     return node;
   };
   if (view === 'json') {
     let budget = COLOR_LIMIT;
-    return out.replaceChildren(...docs.map(d => {
+    return out.replaceChildren(...docs.map((d, i) => {
       const pre = el('pre', 'doc'), text = format(d);
       if ((budget -= text.length) > 0) highlight(pre, text); else pre.textContent = text;
-      return openable(pre, d);
+      return openable(pre, d, i);
     }));
   }
   const columns = [...new Set(docs.flatMap(d => Object.keys(d)))];
-  out.replaceChildren(table(columns, docs.map(d =>
-    openable(el('tr', '', ...columns.map(c => cell(Object.hasOwn(d, c) ? d[c] : undefined))), d))));
+  const numeric = new Set(columns.filter(c => docs.every(d => !Object.hasOwn(d, c) || scalar(d[c])?.[0] === 'number')));
+  out.replaceChildren(table(columns, docs.map((d, i) => openable(el('tr', '', ...columns.map(c => {
+    const td = cell(Object.hasOwn(d, c) ? d[c] : undefined);
+    if (numeric.has(c)) td.classList.add('num');
+    return td;
+  })), d, i)), numeric));
+}
+
+function duration(seconds) {
+  const [unit, size] = [['day', 86400], ['hour', 3600], ['minute', 60]].find(u => seconds >= u[1]) ?? ['second', 1];
+  const n = (seconds / size).toLocaleString(undefined, { maximumFractionDigits: 1 });
+  return `${n} ${unit}${n === '1' ? '' : 's'}`;
 }
 
 function indexTable() {
@@ -301,9 +344,9 @@ function indexTable() {
     const props = [
       ix.unique && 'Unique', ix.sparse && 'Sparse', ix.hidden && 'Hidden',
       ix.partialFilterExpression && 'Partial',
-      ix.expireAfterSeconds !== undefined && `Expires after ${num(ix.expireAfterSeconds).toLocaleString()} s`,
+      ix.expireAfterSeconds !== undefined && `Expires after ${duration(num(ix.expireAfterSeconds))}`,
     ].filter(Boolean);
-    const row = el('tr', '', el('td', '', ix.name), el('td', 't-number', keys), el('td', '', ...props.map(p => el('span', 'tag', p))));
+    const row = el('tr', '', el('td', '', ix.name), el('td', '', keys), el('td', '', ...props.map(p => el('span', 'tag', p))));
     row.title = format(ix);
     return row;
   }));
@@ -315,13 +358,15 @@ function explainView(plan) {
   const s = plan.executionStats;
   if (!s) return [pre];
   const scan = JSON.stringify(plan.queryPlanner?.winningPlan ?? '').includes('"COLLSCAN"');
+  // Reading everything is only a problem when the query was meant to pick something out.
+  const filtered = Object.keys(plan.queryPlanner?.parsedQuery ?? {}).length > 0;
   const stat = (label, value, bad) => el('div', bad ? 'red' : '', el('b', '', value), label);
   return [el('div', 'stats',
     stat('Time', `${num(s.executionTimeMillis).toLocaleString()} ms`),
     stat('Returned', num(s.nReturned).toLocaleString()),
     stat('Documents read', num(s.totalDocsExamined).toLocaleString()),
     stat('Index keys read', num(s.totalKeysExamined).toLocaleString()),
-    stat('Full collection scan', scan ? 'Yes' : 'No', scan)), pre];
+    stat('Full collection scan', scan ? 'Yes' : 'No', scan && filtered)), pre];
 }
 
 // ---------- document panel ----------
@@ -329,9 +374,11 @@ function explainView(plan) {
 const dirty = () => panel && !$('doc').readOnly && $('doc').value !== panel.text;
 
 function clearPanel() {
+  const { opener } = panel ?? {}, focused = $('panel').contains(document.activeElement);
   panel = null;
   $('panel').hidden = true;
   document.querySelector('#results .on')?.classList.remove('on');
+  if (focused) opener?.focus({ preventScroll: true });
 }
 
 // Resolves to false if the user chose to keep their unsaved edits.
@@ -354,8 +401,8 @@ function syncScroll(input, colors) {
   $(colors).scrollLeft = $(input).scrollLeft;
 }
 
-function openPanel(title, text, { before, target, editable }) {
-  panel = { before, text, target };
+function openPanel(title, text, { before, target, editable, opener }) {
+  panel = { before, text, target, opener };
   $('panel-title').textContent = title;
   $('panel-sub').textContent = `${target.conn} / ${target.db} / ${target.coll}`;
   $('doc').value = text;
@@ -366,6 +413,8 @@ function openPanel(title, text, { before, target, editable }) {
   showError('panel-error');
   $('panel').hidden = false;
   $('doc').scrollTop = $('doc').scrollLeft = 0;
+  $('doc').setSelectionRange(0, 0);
+  $('doc').focus();
   color('doc', 'doc-colors');
   updateSave();
 }
@@ -379,7 +428,7 @@ async function openDoc(d, row) {
   row.classList.add('on');
   const editable = from.editable && connections.find(c => c.name === from.conn)?.readOnly === false && '_id' in d;
   const { conn, db, coll } = from, text = format(d);
-  openPanel(editable ? 'Edit document' : 'View document', text, { before: text, target: { conn, db, coll }, editable });
+  openPanel(editable ? 'Edit document' : 'View document', text, { before: text, target: { conn, db, coll }, editable, opener: row.querySelector('.open') });
 }
 
 async function write(op, args, done) {
@@ -389,9 +438,14 @@ async function write(op, args, done) {
   try {
     await api(op, { ...mine.target, ...args });
     toast(done);
-    if (panel === mine) { clearPanel(); if (source?.pages) run(source.query, skip); }
+    if (panel !== mine) return;
+    const row = [...$('results').querySelectorAll('.open')].indexOf(mine.opener);
+    clearPanel();
+    if (source?.pages) await run(source.query, skip);
+    // The rows were drawn again, so give the focus to the one now in the same place.
+    if (document.activeElement === document.body && !panel) ($('results').querySelectorAll('.open')[row] ?? $('results')).focus({ preventScroll: true });
   } catch (e) {
-    if (panel === mine) showError('panel-error', e.message);
+    if (panel === mine) { showError('panel-error', e.message); $('doc').focus(); }
   } finally { $('delete').disabled = false; updateSave(); }
 }
 
@@ -409,8 +463,7 @@ $('copy').onclick = () => navigator.clipboard.writeText($('doc').value).then(() 
 $('close').onclick = closePanel;
 $('insert').onclick = async () => {
   if (!await closePanel()) return;
-  openPanel('New document', '{\n  \n}', { before: null, target: at, editable: true });
-  $('doc').focus();
+  openPanel('New document', '{\n  \n}', { before: null, target: at, editable: true, opener: $('insert') });
   $('doc').setSelectionRange(4, 4);
 };
 
@@ -420,11 +473,11 @@ $('query').onsubmit = e => { e.preventDefault(); run(typed()); };
 $('explain').onclick = () => run(typed(), 0, true);
 $('indexes').onclick = () => run({ ...at, text: `db.getCollection(${JSON.stringify(at.coll)}).getIndexes()` });
 $('limit').onchange = () => { if (source?.pages) run(source.query); };
-$('prev').onclick = () => run(source.query, Math.max(0, skip - Number($('limit').value)));
-$('next').onclick = () => run(source.query, skip + docs.length);
+$('prev').onclick = () => { if (!busy && skip > 0) run(source.query, Math.max(0, skip - Number($('limit').value))); };
+$('next').onclick = () => { if (!busy && more) run(source.query, skip + docs.length); };
 $('view').onclick = async e => {
   const v = e.target.closest('button')?.dataset.view;
-  if (!v || v === view || !await closePanel()) return;
+  if (!v || v === view || busy || !await closePanel()) return;
   localStorage.view = view = v;
   render();
 };
@@ -472,29 +525,47 @@ addEventListener('beforeunload', e => { if (dirty()) e.preventDefault(); });
 // The open collection lives in the URL, so browser tabs, back and bookmarks all work.
 async function openFromHash() {
   const hash = location.hash;
-  const [conn, db, coll] = hash.slice(1).split('/').map(decodeURIComponent);
+  let conn, db, coll;
+  try { [conn, db, coll] = hash.slice(1).split('/').map(decodeURIComponent); } catch {}
   const c = connections.find(c => c.name === conn);
-  if (!c || !db || !coll) return;
   if (!await closePanel()) return history.replaceState(null, '', hashOf(at));
-  history.replaceState(null, '', hash);   // it may have moved while the dialog was open
+  history.replaceState(null, '', hash || location.pathname);   // it may have moved while the dialog was open
+  docs = []; more = false; skip = 0; count = null; source = null;
+  if (!c || !db || !coll) {
+    at = null; busy = false; request++;
+    render();
+    $('where').replaceChildren();
+    $('insert').hidden = $('query').hidden = true;
+    $('home').hidden = false;
+    document.querySelectorAll('#tree .coll').forEach(markCurrent);
+    return showError('error', hash.length < 2 ? '' : conn && !c ? `This link points to a connection named “${conn}”, which is not in connections.json.` : 'This link is not complete. Pick a collection in the sidebar.');
+  }
   at = { conn, db, coll };
-  $('where').replaceChildren(el('span', `tag ${colorOf(c)}`, ...(c.readOnly ? [icon('lock')] : []), conn + (c.readOnly ? ' · read-only' : '')), el('span', '', db), el('i', '', '/'), el('b', '', coll));
-  $('insert').hidden = c.readOnly;
+  $('where').replaceChildren(el('span', `tag ${colorOf(c)}`, ...(c.readOnly ? [icon('lock')] : []), conn + (c.readOnly ? ' · read-only' : '')), el('span', '', db), el('i', '', '/'), el('h1', '', coll));
+  updateWritable();
   $('home').hidden = true;
   $('query').hidden = false;
-  $('text').value = `db.getCollection(${JSON.stringify(coll)}).find({})\n`;
+  const fresh = `db.getCollection(${JSON.stringify(coll)}).find({})`;
+  const [text, cursor] = JSON.parse(sessionStorage[hashOf(at)] ?? 'null') ?? [fresh, fresh.length - 2];
+  $('text').value = text;
+  $('text').setSelectionRange(cursor, cursor);
   colorText();
-  for (const { colls } of dbNodes) for (const b of colls ?? []) b.classList.toggle('on', b.dataset.hash === hash);
+  document.querySelectorAll('#tree .coll').forEach(markCurrent);
   // Back, forward and links can land in a closed part of the tree. A connection opened for the first time opens its database itself.
   const nodes = dbNodes.filter(n => n.conn === conn && n.name === db), pinned = nodes.find(n => n.pinned);
   if (!nodes.some(n => n.button.ariaExpanded === 'true' && (n.pinned || c.button.ariaExpanded === 'true')))
     for (const b of pinned ? [pinned.button] : [c.button, nodes[0]?.button]) if (b?.ariaExpanded === 'false') b.click();
-  docs = []; more = false; skip = 0; count = null; source = null;
-  $('results').replaceChildren();
-  run(typed());
+  document.body.classList.add('opening');   // hides the old collection's rows, unless the new ones come at once
+  run({ ...typed(), auto: true });
+}
+function updateWritable() {
+  const isView = views.has(hashOf(at));
+  $('insert').hidden = isView || connections.find(c => c.name === at.conn).readOnly;
+  $('indexes').hidden = isView;   // views have none
 }
 addEventListener('hashchange', openFromHash);
 
+if (!/Mac|iPhone|iPad/.test(navigator.platform)) for (const k of document.querySelectorAll('kbd')) k.textContent = k.textContent.replace('⌘↵', 'Ctrl ↵').replace('⌘', 'Ctrl');
 if (innerWidth <= 640 && location.hash) document.body.classList.add('no-sidebar');
 // The sidebar covers the page in a narrow window, so hide it there and bring it back when there is room.
 matchMedia('(max-width: 640px)').onchange = e => document.body.classList.toggle('no-sidebar', e.matches && !!at);
@@ -502,7 +573,8 @@ document.querySelector('main').onpointerdown = () => { if (innerWidth <= 640 && 
 try {
   connections = await api('connections');
   await openFromHash();   // first, so the tree opens at the current collection
-  noMatch.hidden = true;
-  $('tree').append(pinBox, el('div', 'connections', el('div', 'heading', 'Connections'), ...connections.map(connNode)), noMatch);
+  const connectionBox = el('div', 'connections', el('div', 'heading', 'Connections'), ...connections.map(connNode));
+  connectionBox.id = 'connections';
+  $('tree').append(pinBox, connectionBox, noMatch);
   drawPins();
 } catch (e) { showError('error', e.message); }

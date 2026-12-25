@@ -244,6 +244,9 @@ async function run(query, newSkip = 0, explain = false) {
 
 function colorText() {
   color('text', 'text-colors');
+  cursorMoved();
+}
+function cursorMoved() {
   const { value, selectionStart } = $('text');
   const current = value.slice(0, selectionStart).split('\n').length - 1;
   $('lines').replaceChildren(...value.split('\n').flatMap((_, i) => [i === current ? el('b', '', String(i + 1)) : String(i + 1), '\n']));
@@ -352,7 +355,8 @@ function render(keepScroll) {
     }));
   }
   const columns = [...new Set(docs.flatMap(d => Object.keys(d)))];
-  const numeric = new Set(columns.filter(c => docs.every(d => !Object.hasOwn(d, c) || scalar(d[c])?.[0] === 'number')));
+  const isNumber = v => scalar(v)?.[0] === 'number';
+  const numeric = new Set(columns.filter(c => docs.some(d => Object.hasOwn(d, c) && isNumber(d[c])) && docs.every(d => !Object.hasOwn(d, c) || d[c] === null || isNumber(d[c]))));
   out.replaceChildren(table(columns, docs.map((d, i) => openable(el('tr', '', ...columns.map(c => {
     const td = cell(Object.hasOwn(d, c) ? d[c] : undefined);
     if (numeric.has(c)) td.classList.add('num');
@@ -361,7 +365,7 @@ function render(keepScroll) {
 }
 
 function duration(seconds) {
-  const [unit, size] = [['day', 86400], ['hour', 3600], ['minute', 60]].find(u => seconds >= u[1]) ?? ['second', 1];
+  const [unit, size] = [['year', 31536000], ['day', 86400], ['hour', 3600], ['minute', 60]].find(u => seconds >= u[1]) ?? ['second', 1];
   const n = (seconds / size).toLocaleString(undefined, { maximumFractionDigits: 1 });
   return `${n} ${unit}${n === '1' ? '' : 's'}`;
 }
@@ -471,8 +475,9 @@ async function write(op, args, done) {
     const row = [...$('results').querySelectorAll('.open')].indexOf(mine.opener);
     clearPanel();
     if (source?.pages) await run(source.query, skip);
+    if (source?.pages && !docs.length && skip) await run(source.query, Math.max(0, skip - source.limit));   // the last document of the last page is gone
     // The rows were drawn again, so give the focus to the one now in the same place.
-    if ([document.body, $('results')].includes(document.activeElement) && !panel) ($('results').querySelectorAll('.open')[row] ?? $('results')).focus({ preventScroll: true });
+    if ([document.body, $('results')].includes(document.activeElement) && !panel) ($('results').querySelectorAll('.open')[row] ?? (mine.before === null ? mine.opener : $('results'))).focus({ preventScroll: true });
   } catch (e) {
     if (panel === mine) { showError('panel-error', e.message); $('doc').focus(); }
   } finally { $('delete').disabled = false; updateSave(); }
@@ -500,7 +505,7 @@ $('insert').onclick = async () => {
 
 $('query').onsubmit = e => { e.preventDefault(); run(typed()); };
 $('explain').onclick = () => run(typed(), 0, true);
-$('indexes').onclick = () => run({ ...at, text: `db.getCollection(${JSON.stringify(at.coll)}).getIndexes()` });
+$('indexes').onclick = () => run({ ...at, text: `db.getCollection(${JSON.stringify(source?.coll ?? at.coll)}).getIndexes()` });
 $('limit').onchange = () => { if (source?.pages) run(source.query); };
 $('prev').onclick = () => { if (!busy && skip > 0) run(source.query, Math.max(0, skip - Number($('limit').value))); };
 $('next').onclick = () => { if (!busy && more) run(source.query, skip + docs.length); };
@@ -512,12 +517,14 @@ $('view').onclick = async e => {
 };
 $('text').oninput = colorText;
 $('text').onscroll = () => { syncScroll('text', 'text-colors'); $('lines').scrollTop = $('text').scrollTop; };
-document.addEventListener('selectionchange', () => { if (document.activeElement === $('text')) colorText(); });
+document.addEventListener('selectionchange', () => { if (document.activeElement === $('text')) cursorMoved(); });
+$('editor').onclick = () => $('text').focus();   // the gap beside the line numbers
 
 const systemDark = matchMedia('(prefers-color-scheme: dark)');
 let otherTheme;
 function nameTheme() {
   otherTheme = (document.documentElement.dataset.theme ?? (systemDark.matches ? 'dark' : 'light')) === 'dark' ? 'light' : 'dark';
+  $('theme').firstElementChild.style.rotate = otherTheme === 'light' ? '180deg' : '';
   $('theme').title = $('theme').ariaLabel = `Switch to ${otherTheme} theme`;
 }
 systemDark.onchange = nameTheme;
@@ -570,7 +577,7 @@ addEventListener('keydown', e => {
   if ($('ask').open) return;
   const cmd = e.metaKey || e.ctrlKey;
   if (e.key === 'Escape' && panel) { e.preventDefault(); closePanel(); }   // the same key press would also close the dialog it can open
-  else if (e.key === 'Escape' && narrow.matches && !$('search').value) showSidebar(false);
+  else if (e.key === 'Escape' && narrow.matches && !(e.target === $('search') && e.target.value)) showSidebar(false);
   else if (cmd && e.key === 's' && panel) { e.preventDefault(); if (!$('save').disabled) $('save').click(); }
   else if (cmd && e.key === 'Enter' && at && !$('panel').contains(e.target)) { e.preventDefault(); run(typed()); }
   else if (e.key === '/' && !cmd && !$('sidebar').inert && !e.target.closest('input, textarea, select')) {
@@ -584,13 +591,13 @@ addEventListener('beforeunload', e => { if (dirty()) e.preventDefault(); });
 // The open collection lives in the URL, so browser tabs, back and bookmarks all work.
 async function openFromHash() {
   const hash = location.hash;
-  let conn, db, coll;
-  try { [conn, db, coll] = hash.slice(1).split('/').map(decodeURIComponent); } catch {}
+  let conn, db, coll, extra;
+  try { [conn, db, coll, extra] = hash.slice(1).split('/').map(decodeURIComponent); } catch {}
   const c = connections.find(c => c.name === conn);
   if (!await closePanel()) return history.pushState(null, '', hashOf(at));
   history.replaceState(null, '', hash || location.pathname);   // it may have moved while the dialog was open
   docs = []; more = false; skip = 0; count = null; source = null;
-  if (!c || !db || !coll) {
+  if (!c || !db || !coll || extra !== undefined) {
     at = null; busy = false; request++;
     render();
     $('where').replaceChildren();
@@ -601,6 +608,7 @@ async function openFromHash() {
     return showError('error', hash.length < 2 ? '' : conn && !c ? `This link points to a connection named “${conn}”, which is not in connections.json.` : 'This link is not valid. Pick a collection in the sidebar.');
   }
   at = { conn, db, coll };
+  if (narrow.matches) showSidebar(false);
   $('where').replaceChildren(el('span', `tag ${colorOf(c)}`, ...(c.readOnly ? [icon('lock')] : []), conn + (c.readOnly ? ' · read-only' : '')), el('span', '', db), el('i', '', '/'), el('h1', '', coll));
   $('where').children[2].ariaHidden = 'true';
   $('where').title = `${conn} / ${db} / ${coll}`;
@@ -608,7 +616,8 @@ async function openFromHash() {
   $('home').hidden = true;
   $('query').hidden = false;
   const fresh = `db.getCollection(${JSON.stringify(coll)}).find({})`;
-  const [text, cursor] = JSON.parse(sessionStorage[hashOf(at)] ?? 'null') ?? [fresh, fresh.length - 2];
+  let text = fresh, cursor = fresh.length - 2;
+  try { [text, cursor] = JSON.parse(sessionStorage[hashOf(at)]); } catch {}
   $('text').value = text;
   $('text').setSelectionRange(cursor, cursor);
   colorText();

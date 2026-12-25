@@ -127,7 +127,7 @@ test('server', { skip: !uri && 'set MONGOPEEK_TEST_URI' }, async t => {
   });
 
   await t.test('insert and delete', async () => {
-    assert.match((await call('insert', { doc: '{ _id: 1 }' })).body.error, /another document already has {"_id":1}/);
+    assert.match((await call('insert', { doc: '{ _id: 1 }' })).body.error, /another document already has { _id: 1 }/);
     assert.equal((await call('insert', { doc: '{ _id: 4 }' })).status, 200);
     assert.equal((await call('delete', { before: '{ _id: 4 }' })).status, 200);
     assert.equal(await coll.countDocuments(), 3);

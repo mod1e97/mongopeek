@@ -2,6 +2,7 @@ import http from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
 import { MongoClient, ObjectId, BSON } from 'mongodb';
 import { parse, parseQuery } from './parse.js';
+import { format } from './public/format.js';
 
 const PORT = Number(process.env.PORT || 4321);
 const MAX_TIME = 30_000;
@@ -197,7 +198,7 @@ async function handle(r) {
         return { ...result, kind: 'values', docs: values.slice(skip, skip + limit).map(value => ({ value })), more: values.length > skip + limit, total: values.length, pages: true };
       }
       case 'count': return { ...result, kind: 'count', docs: [{ count: await count() }], all: !Object.keys(q.filter).length };
-      case 'getIndexes': return { ...result, kind: 'indexes', docs: await coll.indexes() };
+      case 'getIndexes': return { ...result, kind: 'indexes', type: await typeOf(), docs: await coll.indexes().catch(e => { if (e.code === 26) return []; throw e; }) };   // 26: no such collection
     }
   }
 
@@ -284,8 +285,9 @@ const server = http.createServer(async (req, res) => {
       const hint = connections.find(c => c.name === r.conn)?.hint;
       error = `Cannot reach "${r.conn}".${hint ? ` ${hint}` : ''} (${e.message})`;
     }
-    if (e.code === 11000 && e.keyValue) error = `Not saved: another document already has ${BSON.EJSON.stringify(e.keyValue)}, and the index on ${Object.keys(e.keyPattern).join(', ')} is unique.`;
+    if (e.code === 11000 && e.keyValue) error = `Not saved: another document already has ${format(JSON.parse(BSON.EJSON.stringify(e.keyValue, { relaxed: false }))).replace(/\n */g, ' ')}, and the index on ${Object.keys(e.keyPattern).join(', ')} is unique.`;
     else if (e.code === 50) error = `Stopped after ${MAX_TIME / 1000} seconds. Narrow the filter, or add an index for it.`;
+    else if (e.code === 166) error = 'This is a view, and views have no indexes.';
     else if (e.name === 'MongoServerError') error = `MongoDB says: ${e.message}`;
     send(400, 'application/json', JSON.stringify({ error }));
   }

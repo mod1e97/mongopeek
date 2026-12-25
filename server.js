@@ -35,7 +35,7 @@ function parseObject(text, what) {
 }
 
 // Turns the parsed calls into one plain description of what to read.
-function readQuery(text, cursor) {
+function readQuery(text, cursor, readOnly) {
   const { coll, calls: [{ name, args }, ...chain] } = parseQuery(text ?? '', cursor);
   const object = (v, what) => {
     if (v === undefined || v === null) return {};
@@ -77,7 +77,7 @@ function readQuery(text, cursor) {
       break;
     case 'getIndexes': allowed = 0; break;
     default:
-      if (/^(insert|update|replace|delete|remove|save|bulkWrite|findOneAnd|findAndModify)/.test(name)) throw new Error(`${name}() is not supported here. Use the Insert button to add a document, or open a document to edit or delete it.`);
+      if (/^(insert|update|replace|delete|remove|save|bulkWrite|findOneAnd|findAndModify)/.test(name)) throw new Error(readOnly ? `${name}() is not supported, and this connection is read-only.` : `${name}() is not supported here. Use the Insert button to add a document, or open a document to edit or delete it.`);
       throw new Error(`${name}() is not supported. You can use find, findOne, aggregate, countDocuments, distinct and getIndexes`);
   }
   if (args.length > allowed) throw new Error(`Too many arguments for ${name}()`);
@@ -147,7 +147,7 @@ async function handle(r) {
   const exact = { promoteValues: false, bsonRegExp: true };
 
   if (r.op === 'query' || r.op === 'count') {
-    const q = readQuery(r.text, r.cursor);
+    const q = readQuery(r.text, r.cursor, readOnly);
     const coll = db.collection(q.coll);
     const options = { ...q.options, maxTimeMS: MAX_TIME };
     const { hint, collation } = q.options;

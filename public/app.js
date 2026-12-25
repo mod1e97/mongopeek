@@ -147,7 +147,7 @@ function dbNode(c, db, pinned) {
 }
 
 // Pins are read from storage every time, so several browser tabs can change them.
-const readPins = () => { try { return JSON.parse(localStorage.pinned); } catch { return []; } };
+const readPins = () => { try { return [...JSON.parse(localStorage.pinned)]; } catch { return []; } };
 const isPinned = (conn, db) => readPins().some(p => p[0] === conn && p[1] === db);
 const pinBox = el('div', 'pins');
 function drawPins() {
@@ -225,10 +225,10 @@ async function run(query, newSkip = 0, explain = false) {
     docs = found; more = hasMore; skip = newSkip;
     source = { conn: query.conn, db: query.db, ...about, query, limit };
     if (source.type === 'view') { views.add(hashOf(source)); updateWritable(); }
-    if (newSkip === 0) {
+    if (newSkip === 0 || stay) {   // a page that is loaded again may follow an insert or delete
       count = total === undefined ? null : num(total);
       // Counting can be slow on a big collection, so it never holds up the results.
-      if (source.kind === 'docs' && source.pages && source.type) api('count', query).then(n => { if (id === request) { count = num(n); updateStatus(); } }, () => {});
+      if (source.kind === 'docs' && source.pages && source.type) api('count', query).then(n => { if (query === source?.query) { count = num(n); updateStatus(); } }, () => {});
     }
   } catch (e) {
     if (id !== request) return;
@@ -281,7 +281,8 @@ function updateStatus() {
   $('explain').ariaPressed = String(kind === 'explain');
   const noun = kind === 'values' ? 'value' : 'document';
   let text = at ? 'No results' : '';
-  if (kind === 'indexes') text = `${docs.length} ${docs.length === 1 ? 'index' : 'indexes'}`;
+  if (source?.type === 'missing' && !docs.length) text = 'No such collection';
+  else if (kind === 'indexes') text = `${docs.length} ${docs.length === 1 ? 'index' : 'indexes'}`;
   else if (kind === 'explain') text = source.onlyPage ? `Query plan for one page of ${source.limit}` : 'Query plan';
   else if (kind === 'count') text = 'Count';
   else if (kind === 'held') text = 'Not run';

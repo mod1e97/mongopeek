@@ -77,7 +77,7 @@ function readQuery(text, cursor) {
       break;
     case 'getIndexes': allowed = 0; break;
     default:
-      if (/^(insert|update|replace|delete|remove|save|bulkWrite|findOneAnd|findAndModify)/.test(name)) throw new Error(`${name}() is not supported here. Use the Insert button to add a document, or open a document to edit or delete it`);
+      if (/^(insert|update|replace|delete|remove|save|bulkWrite|findOneAnd|findAndModify)/.test(name)) throw new Error(`${name}() is not supported here. Use the Insert button to add a document, or open a document to edit or delete it.`);
       throw new Error(`${name}() is not supported. You can use find, findOne, aggregate, countDocuments, distinct and getIndexes`);
   }
   if (args.length > allowed) throw new Error(`Too many arguments for ${name}()`);
@@ -283,7 +283,7 @@ const server = http.createServer(async (req, res) => {
     let error = e.message;
     if (e.name === 'MongoServerSelectionError') {
       const hint = connections.find(c => c.name === r.conn)?.hint;
-      error = `Cannot reach "${r.conn}".${hint ? ` ${hint}` : ''} (${e.message})`;
+      error = `Cannot reach "${r.conn}" (${e.message}).${hint ? ` ${hint}` : ''}`;
     }
     if (e.code === 11000 && e.keyValue) error = `Not saved: another document already has ${format(JSON.parse(BSON.EJSON.stringify(e.keyValue, { relaxed: false }))).replace(/\n */g, ' ')}, and the index on ${Object.keys(e.keyPattern).join(', ')} is unique.`;
     else if (e.code === 50) error = `Stopped after ${MAX_TIME / 1000} seconds. Narrow the filter, or add an index for it.`;

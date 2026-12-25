@@ -83,7 +83,7 @@ function treeButton(className, iconName, name, box) {
 
 function toggleNode(button, box, load, open) {
   button.setAttribute('aria-expanded', 'false');
-  button.onclick = async () => {
+  button.onclick = async ({ isTrusted }) => {
     box.hidden = !box.hidden;
     button.setAttribute('aria-expanded', String(!box.hidden));
     if (box.hidden || box.dataset.loaded) return;
@@ -96,8 +96,9 @@ function toggleNode(button, box, load, open) {
     }
     catch (e) {
       delete box.dataset.loaded;   // opening it again retries
-      const note = el('div', 'note red', e.message);
-      note.role = 'alert';
+      // When a link opened this node, the page itself shows the error.
+      const note = el('div', 'note red', isTrusted || !at ? e.message : 'Could not load');
+      if (isTrusted || !at) note.role = 'alert';
       box.replaceChildren(note);
     }
   };
@@ -286,7 +287,7 @@ function updateStatus() {
   else if (kind === 'held') text = 'Not run';
   else if (isDocs && !docs.length) text = skip ? `No ${noun}s on this page` : `0 ${noun}s`;
   else if (docs.length === 1 && !skip && !more) text = `1 ${noun}`;
-  else if (isDocs) text = `${(skip + 1).toLocaleString()}${docs.length > 1 ? `–${(skip + docs.length).toLocaleString()}` : ''}` + (count !== null ? ` of ${count.toLocaleString()}` : more ? ' (more available)' : '') + (kind === 'values' ? ' values' : '');
+  else if (isDocs) text = `${(skip + 1).toLocaleString()}${docs.length > 1 ? `–${(skip + docs.length).toLocaleString()}` : ''}` + (count === null && more ? ' (more available)' : ` of ${(count ?? skip + docs.length).toLocaleString()}`) + (kind === 'values' ? ' values' : '');
   // The query can name another collection than the one that is open.
   if (source && source.coll !== at.coll) text = `${source.coll}: ${text}`;
   $('status').textContent = source?.stale ? `Previous query: ${text}` : text;
@@ -298,7 +299,7 @@ function cell(v) {
   if (v === undefined) return el('td');
   const s = scalar(v);
   if (s) {
-    const td = el('td', `t-${s[0]}`, s[0] === 'string' ? v.slice(0, 200) : s[1].replace(/^(?:ISODate|ObjectId|NumberLong|NumberDecimal)\("(.*)"\)$/, '$1'));
+    const td = el('td', `t-${s[0]}`, s[0] === 'string' ? v.slice(0, 200) : s[1].replace(/^(?:ISODate|ObjectId|UUID|NumberLong|NumberDecimal)\("(.*)"\)$/, '$1'));
     td.title = s[1].slice(0, 1000);
     return td;
   }
@@ -329,7 +330,7 @@ function render(keepScroll) {
       : source.kind === 'held' ? ['Not run yet', 'This query writes to a collection. Press Run to run it.']
       : skip ? ['Nothing on this page', 'There are fewer results than before. Go back a page.']
       : source.kind === 'values' ? ['No values', 'The query ran, but found no values.']
-      : ['No documents', source.all ? `${source.coll} is empty.` : 'The query ran, but nothing matched.'];
+      : ['No documents', source.all ? `${source.coll} is empty.` : 'The query returned no documents.'];
     return out.replaceChildren(el('div', 'empty', el('b', '', title), text));
   }
   if (source.kind === 'indexes') return out.replaceChildren(indexTable());
@@ -541,7 +542,10 @@ function cover() {
   $('panel').role = doc ? 'dialog' : null;
   $('panel').ariaModal = doc ? 'true' : null;
 }
-overlay.onchange = cover;
+overlay.onchange = () => {
+  cover();
+  if (overlay.matches && panel && !$('panel').contains(document.activeElement)) $('close').focus();
+};
 function showSidebar(on) {
   const focused = $('sidebar').contains(document.activeElement);
   document.body.classList.toggle('no-sidebar', !on);
@@ -554,6 +558,7 @@ $('toggle-sidebar').onclick = () => {
   if (narrow.matches) $('hide-sidebar').focus();
 };
 $('hide-sidebar').onclick = () => showSidebar(false);
+$('scrim').onmousedown = e => e.preventDefault();   // keeps the focus where closing can hand it back
 $('scrim').onclick = () => panel ? closePanel() : showSidebar(false);
 narrow.onchange = () => showSidebar(!narrow.matches || !at);
 

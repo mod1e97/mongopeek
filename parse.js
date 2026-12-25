@@ -104,8 +104,8 @@ function reader(text) {
         if (a === undefined || (isNaN(n) && String(a) !== 'NaN')) fail('Double needs a number');
         return new Double(n);
       }
-      case 'NumberDecimal': case 'Decimal128': return Decimal128.fromString(String(a));
-      case 'UUID': return a === undefined ? new UUID() : new UUID(a);
+      case 'NumberDecimal': case 'Decimal128': try { return Decimal128.fromString(String(a)); } catch { fail(`${name} needs a number`); }
+      case 'UUID': try { return new UUID(a); } catch { fail('UUID needs 32 hex digits'); }
       case 'BinData':
         if (args.length !== 2 || typeof b !== 'string') fail('BinData needs (subtype, "base64")');
         return new Binary(Buffer.from(b, 'base64'), Number(a));

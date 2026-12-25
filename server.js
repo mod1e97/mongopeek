@@ -123,9 +123,10 @@ async function handle(r) {
   const readOnly = conn.readOnly !== false;
   const needWrite = () => { if (readOnly) throw new Error(`"${conn.name}" is read-only (see connections.json)`); };
 
-  const client = clients[conn.name] ??= new MongoClient(conn.uri, {
+  // A client that could not connect never recovers, so it is forgotten and the next request starts a new one.
+  const client = await (clients[conn.name] ??= new MongoClient(conn.uri, {
     appName: 'mongopeek', serverSelectionTimeoutMS: 5000, socketTimeoutMS: MAX_TIME + 15_000, maxPoolSize: 5,
-  });
+  }).connect().catch(e => { delete clients[conn.name]; throw e; }));
 
   if (r.op === 'dbs') {
     const { databases } = await client.db('admin').command({ listDatabases: 1, nameOnly: true });
@@ -175,7 +176,7 @@ async function handle(r) {
         const page = await take(coll.find(q.filter, { ...options, ...exact, skip: q.skip + skip, limit: size + 1 }), size);
         if (q.limit && skip + size >= q.limit) page.more = false;
         const type = await typeOf();
-        return { ...result, ...page, type, editable: type !== 'view', pages: true };
+        return { ...result, ...page, type, editable: type !== 'view', pages: true, all: !Object.keys(q.filter).length && !q.skip && !skip };
       }
       case 'aggregate': {
         const writes = q.pipeline.some(s => '$out' in s || '$merge' in s);

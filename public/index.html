@@ -30,22 +30,24 @@
 </svg>
 
 <nav id="sidebar" aria-label="Collections">
-  <div class="brand"><svg><use href="#i-logo"/></svg>mongopeek
+  <div class="brand"><svg aria-hidden="true"><use href="#i-logo"/></svg>mongopeek
     <span class="gap"></span>
-    <button type="button" class="icon ghost" id="theme" title="Switch theme" aria-label="Switch theme"><svg><use href="#i-theme"/></svg></button>
+    <button type="button" class="icon ghost" id="theme"><svg aria-hidden="true"><use href="#i-theme"/></svg></button>
+    <button type="button" class="icon ghost" id="hide-sidebar" title="Close the sidebar" aria-label="Close the sidebar"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
   </div>
-  <label class="search"><svg><use href="#i-search"/></svg>
-    <input id="search" type="search" placeholder="Filter" aria-label="Filter databases and collections" autocomplete="off" spellcheck="false"><kbd>/</kbd></label>
+  <label class="search"><svg aria-hidden="true"><use href="#i-search"/></svg>
+    <input id="search" type="search" placeholder="Filter collections" aria-label="Filter databases and collections" autocomplete="off" spellcheck="false"><kbd>/</kbd></label>
   <div id="tree"></div>
   <div class="grip" data-size="--sidebar"></div>
 </nav>
+<div id="scrim"></div>
 
 <main>
   <header id="topbar">
-    <button type="button" class="icon ghost" id="toggle-sidebar" title="Show or hide the sidebar" aria-label="Show or hide the sidebar"><svg><use href="#i-sidebar"/></svg></button>
+    <button type="button" class="icon ghost" id="toggle-sidebar" title="Show or hide the sidebar" aria-label="Sidebar" aria-controls="sidebar" aria-expanded="true"><svg aria-hidden="true"><use href="#i-sidebar"/></svg></button>
     <div id="where"></div>
     <span class="gap"></span>
-    <button type="button" id="insert" hidden><svg><use href="#i-plus"/></svg>Insert</button>
+    <button type="button" id="insert" hidden><svg aria-hidden="true"><use href="#i-plus"/></svg>Insert</button>
   </header>
 
   <form id="query" hidden>
@@ -59,15 +61,15 @@
         <span class="gap"></span>
         <button type="button" class="ghost" id="indexes">Indexes</button>
         <button type="button" class="ghost" id="explain">Explain</button>
-        <button class="primary" id="run"><svg><use href="#i-play"/></svg>Run<kbd>⌘↵</kbd></button>
+        <button class="primary" id="run"><svg aria-hidden="true"><use href="#i-play"/></svg>Run<kbd>⌘↵</kbd></button>
       </div>
     </div>
   </form>
 
-  <div id="error" class="alert" role="alert" hidden><svg><use href="#i-alert"/></svg><span></span></div>
+  <div id="error" class="alert" role="alert" hidden><svg aria-hidden="true"><use href="#i-alert"/></svg><span></span></div>
 
   <section id="home">
-    <svg><use href="#i-logo"/></svg>
+    <svg aria-hidden="true"><use href="#i-logo"/></svg>
     <h1>Pick a collection</h1>
     <p>Open a connection in the sidebar to see its databases.</p>
     <dl>
@@ -82,12 +84,12 @@
     <span id="status" role="status"></span>
     <span class="gap"></span>
     <div class="segmented" id="view" role="group" aria-label="Show results as">
-      <button type="button" data-view="table"><svg><use href="#i-table"/></svg>Table</button>
-      <button type="button" data-view="json"><svg><use href="#i-json"/></svg>JSON</button>
+      <button type="button" data-view="table"><svg aria-hidden="true"><use href="#i-table"/></svg>Table</button>
+      <button type="button" data-view="json"><svg aria-hidden="true"><use href="#i-json"/></svg>JSON</button>
     </div>
     <div class="pager">
-      <button type="button" class="icon" id="prev" title="Previous page" aria-label="Previous page"><svg><use href="#i-left"/></svg></button>
-      <button type="button" class="icon" id="next" title="Next page" aria-label="Next page"><svg><use href="#i-chevron"/></svg></button>
+      <button type="button" class="icon" id="prev" title="Previous page" aria-label="Previous page"><svg aria-hidden="true"><use href="#i-left"/></svg></button>
+      <button type="button" class="icon" id="next" title="Next page" aria-label="Next page"><svg aria-hidden="true"><use href="#i-chevron"/></svg></button>
     </div>
   </div>
   <div id="results" role="region" aria-label="Results" tabindex="0"></div>
@@ -96,17 +98,17 @@
 <aside id="panel" aria-labelledby="panel-title" hidden>
   <div class="grip" data-size="--panel"></div>
   <header>
-    <div><b id="panel-title"></b><small id="panel-sub"></small></div>
+    <div><h2 id="panel-title"></h2><small id="panel-sub"></small></div>
     <span class="gap"></span>
-    <button type="button" class="icon ghost" id="copy" title="Copy" aria-label="Copy document"><svg><use href="#i-copy"/></svg></button>
-    <button type="button" class="icon ghost" id="close" title="Close" aria-label="Close"><svg><use href="#i-x"/></svg></button>
+    <button type="button" class="icon ghost" id="copy" title="Copy" aria-label="Copy document"><svg aria-hidden="true"><use href="#i-copy"/></svg></button>
+    <button type="button" class="icon ghost" id="close" title="Close" aria-label="Close"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
   </header>
-  <div id="panel-error" class="alert" role="alert" hidden><svg><use href="#i-alert"/></svg><span></span></div>
+  <div id="panel-error" class="alert" role="alert" hidden><svg aria-hidden="true"><use href="#i-alert"/></svg><span></span></div>
   <div class="code"><pre id="doc-colors" aria-hidden="true"></pre><textarea id="doc" spellcheck="false" wrap="off" aria-label="Document"></textarea></div>
   <footer id="panel-actions">
-    <button type="button" class="danger ghost" id="delete"><svg><use href="#i-trash"/></svg>Delete</button>
+    <button type="button" class="danger ghost" id="delete"><svg aria-hidden="true"><use href="#i-trash"/></svg>Delete</button>
     <span class="gap"></span>
-    <button type="button" class="primary" id="save"></button>
+    <button type="button" class="primary" id="save"><span></span><kbd>⌘S</kbd></button>
   </footer>
 </aside>
 

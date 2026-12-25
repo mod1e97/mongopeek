@@ -1,5 +1,5 @@
 // Colours mongosh-style text. Appends spans to `parent`; everything goes in as text, never as HTML.
-const TOKEN = /("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[A-Za-z_$][\w$]*)(\s*:)?|-?\b\d[\w.+-]*|\/\/[^\n]*/g;
+const TOKEN = /\/\/[^\n]*|\/\*[^]*?(?:\*\/|$)|\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^\/\\\n])+\/[a-z]*|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[A-Za-z_$][\w$]*)(\s*:)?|-?\b\d[\w.+-]*/g;
 
 export function highlight(parent, text) {
   let last = 0;
@@ -14,7 +14,7 @@ export function highlight(parent, text) {
       else if (word === 'null') type = 'null';
       else if (text[m.index + word.length] === '(') type = 'fn';
       else continue;
-    } else if (all[0] === '/') type = 'null';
+    } else if (all[0] === '/') type = all[1] === '/' || all[1] === '*' ? 'null' : 'regex';
     if (m.index > last) parent.append(text.slice(last, m.index));
     const span = document.createElement('span');
     span.className = `t-${type}`;

@@ -13,6 +13,7 @@ function icon(name, className = '') {
   const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
   use.setAttribute('href', `#i-${name}`);
   svg.setAttribute('class', className);
+  svg.ariaHidden = 'true';
   svg.append(use);
   return svg;
 }
@@ -61,6 +62,7 @@ function ask(title, text, action) {
   $('ask-text').textContent = text;
   $('ask-yes').textContent = action;
   $('ask-yes').className = 'destroy';
+  $('toast').classList.remove('show');
   d.returnValue = '';
   d.showModal();
   return new Promise(done => d.addEventListener('close', () => done(d.returnValue === 'yes'), { once: true }));
@@ -87,7 +89,11 @@ function toggleNode(button, box, load, open) {
     if (box.hidden || box.dataset.loaded) return;
     box.dataset.loaded = '1';
     box.replaceChildren(el('div', 'note', 'Loading…'));
-    try { box.replaceChildren(...await load()); applySearch(); }
+    try {
+      box.replaceChildren(...await load());
+      applySearch();
+      box.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
+    }
     catch (e) {
       delete box.dataset.loaded;   // opening it again retries
       box.replaceChildren(el('div', 'note red', e.message));
@@ -127,7 +133,7 @@ function dbNode(c, db, pinned) {
       b.onclick = e => {
         if (e.metaKey || e.ctrlKey) return window.open(b.dataset.hash);
         location.hash = b.dataset.hash;
-        if (innerWidth <= 640) document.body.classList.add('no-sidebar');
+        if (narrow.matches) showSidebar(false);
       };
       markCurrent(b);
       return b;
@@ -137,7 +143,7 @@ function dbNode(c, db, pinned) {
 }
 
 // Pins are read from storage every time, so several browser tabs can change them.
-const readPins = () => JSON.parse(localStorage.pinned || '[]');
+const readPins = () => { try { return JSON.parse(localStorage.pinned); } catch { return []; } };
 const isPinned = (conn, db) => readPins().some(p => p[0] === conn && p[1] === db);
 const pinBox = el('div', 'pins');
 function drawPins() {
@@ -160,7 +166,7 @@ addEventListener('storage', e => { if (e.key === 'pinned') drawPins(); });
 function connNode(c) {
   const box = el('div');
   box.hidden = true;
-  const button = treeButton('conn', 'server', c.name, box);
+  const button = treeButton(`conn ${colorOf(c)}`, 'server', c.name, box);
   if (c.readOnly) button.append(el('span', 'tag', icon('lock'), 'Read-only'));
   c.button = button;
   toggleNode(button, box, async () => {
@@ -261,12 +267,15 @@ function updateStatus() {
   document.querySelector('.pager').hidden = !isDocs || !source.pages;
   for (const b of $('view').children) b.ariaPressed = String(b.dataset.view === view);
   $('toolbar').hidden = !docs.length;
+  $('indexes').ariaPressed = String(kind === 'indexes');
+  $('explain').ariaPressed = String(kind === 'explain');
   let text = '';
   if (kind === 'indexes') text = `${docs.length} ${docs.length === 1 ? 'index' : 'indexes'}`;
   else if (kind === 'explain') text = source.onlyPage ? `Query plan for one page of ${$('limit').value}` : 'Query plan';
   else if (kind === 'count') text = 'Count';
   else if (docs.length) text = `${(skip + 1).toLocaleString()}–${(skip + docs.length).toLocaleString()}` + (count !== null ? ` of ${count.toLocaleString()}` : more ? ' (more available)' : '') + (kind === 'values' ? ' values' : '');
-  $('status').textContent = text;
+  // The query can name another collection than the one that is open.
+  $('status').textContent = text && source.coll !== at.coll ? `${source.coll}: ${text}` : text;
 }
 
 // ---------- results ----------
@@ -289,7 +298,8 @@ function table(columns, rows, numeric = new Set()) {
 }
 
 // Colouring makes a span per token, so past this many characters the rest stays plain.
-const COLOR_LIMIT = 400_000;
+// Text that is being edited is coloured again on every key, so its limit is lower.
+const COLOR_LIMIT = 400_000, EDIT_LIMIT = 30_000;
 
 function render(keepScroll) {
   updateStatus();
@@ -299,7 +309,9 @@ function render(keepScroll) {
   if (!source) return out.replaceChildren();
   if (!docs.length) {
     const [title, text] = source.type === 'missing' ? ['No such collection', `${source.db} has no collection named ${source.coll}.`]
-      : ['No documents', 'The query ran, but nothing matched.'];
+      : source.kind === 'indexes' ? ['No indexes', `${source.coll} has no indexes.`]
+      : source.kind === 'values' ? ['No values', 'No document has this field.']
+      : ['No documents', source.all ? `${source.coll} is empty.` : 'The query ran, but nothing matched.'];
     return out.replaceChildren(el('div', 'empty', el('b', '', title), text));
   }
   if (source.kind === 'indexes') return out.replaceChildren(indexTable());
@@ -307,6 +319,7 @@ function render(keepScroll) {
 
   // The whole node takes clicks. The keyboard and screen readers get a button that isn't drawn, so the text stays selectable.
   const openable = (node, d, i) => {
+    if (source.kind === 'count') return node;
     const open = el('button', 'open');
     open.type = 'button';
     open.ariaLabel = `Open document ${skip + i + 1}`;
@@ -390,7 +403,7 @@ async function closePanel() {
 
 // Draws the coloured copy that sits under a textarea.
 function color(input, colors) {
-  const text = $(input).value, plain = text.length > COLOR_LIMIT;
+  const text = $(input).value, plain = text.length > ($(input).readOnly ? COLOR_LIMIT : EDIT_LIMIT);
   $(input).classList.toggle('plain', plain);
   $(colors).replaceChildren();
   if (!plain) highlight($(colors), text + '\n');
@@ -408,7 +421,7 @@ function openPanel(title, text, { before, target, editable, opener }) {
   $('doc').value = text;
   $('doc').readOnly = !editable;
   $('panel-actions').hidden = !editable;
-  $('save').textContent = before === null ? 'Insert' : 'Save changes';
+  $('save').firstElementChild.textContent = before === null ? 'Insert' : 'Save changes';
   $('delete').hidden = before === null;
   showError('panel-error');
   $('panel').hidden = false;
@@ -485,12 +498,31 @@ $('text').oninput = colorText;
 $('text').onscroll = () => { syncScroll('text', 'text-colors'); $('lines').scrollTop = $('text').scrollTop; };
 document.addEventListener('selectionchange', () => { if (document.activeElement === $('text')) colorText(); });
 
-$('theme').onclick = () => {
-  const root = document.documentElement;
-  const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-  localStorage.theme = root.dataset.theme = dark ? 'light' : 'dark';
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
+let otherTheme;
+function nameTheme() {
+  otherTheme = (document.documentElement.dataset.theme ?? (systemDark.matches ? 'dark' : 'light')) === 'dark' ? 'light' : 'dark';
+  $('theme').title = $('theme').ariaLabel = `Switch to ${otherTheme} theme`;
+}
+systemDark.onchange = nameTheme;
+$('theme').onclick = () => { localStorage.theme = document.documentElement.dataset.theme = otherTheme; nameTheme(); };
+nameTheme();
+
+// In a narrow window the sidebar covers the page, which can't be used until it closes.
+const narrow = matchMedia('(max-width: 640px)');
+function showSidebar(on) {
+  const focused = $('sidebar').contains(document.activeElement);
+  document.body.classList.toggle('no-sidebar', !on);
+  document.querySelector('main').inert = on && narrow.matches;
+  $('toggle-sidebar').ariaExpanded = String(on);
+  if (!on && focused) $('toggle-sidebar').focus();
+}
+$('toggle-sidebar').onclick = () => {
+  showSidebar(document.body.classList.contains('no-sidebar'));
+  if (narrow.matches) $('hide-sidebar').focus();
 };
-$('toggle-sidebar').onclick = () => document.body.classList.toggle('no-sidebar');
+$('hide-sidebar').onclick = $('scrim').onclick = () => showSidebar(false);
+narrow.onchange = () => showSidebar(!narrow.matches || !at);
 
 for (const grip of document.querySelectorAll('.grip')) {
   const name = grip.dataset.size, root = document.documentElement.style;
@@ -512,11 +544,12 @@ addEventListener('keydown', e => {
   if ($('ask').open) return;
   const cmd = e.metaKey || e.ctrlKey;
   if (e.key === 'Escape' && panel) closePanel();
-  else if (cmd && e.key === 's') { e.preventDefault(); if (panel && !$('save').disabled) $('save').click(); }
+  else if (e.key === 'Escape' && narrow.matches && !$('search').value) showSidebar(false);
+  else if (cmd && e.key === 's' && panel) { e.preventDefault(); if (!$('save').disabled) $('save').click(); }
   else if (cmd && e.key === 'Enter' && at && !$('panel').contains(e.target)) { e.preventDefault(); run(typed()); }
   else if (e.key === '/' && !cmd && !e.target.closest('input, textarea, select')) {
     e.preventDefault();
-    document.body.classList.remove('no-sidebar');
+    showSidebar(true);
     $('search').focus();
   }
 });
@@ -535,6 +568,7 @@ async function openFromHash() {
     at = null; busy = false; request++;
     render();
     $('where').replaceChildren();
+    $('where').title = '';
     $('insert').hidden = $('query').hidden = true;
     $('home').hidden = false;
     document.querySelectorAll('#tree .coll').forEach(markCurrent);
@@ -542,6 +576,8 @@ async function openFromHash() {
   }
   at = { conn, db, coll };
   $('where').replaceChildren(el('span', `tag ${colorOf(c)}`, ...(c.readOnly ? [icon('lock')] : []), conn + (c.readOnly ? ' · read-only' : '')), el('span', '', db), el('i', '', '/'), el('h1', '', coll));
+  $('where').children[2].ariaHidden = 'true';
+  $('where').title = `${conn} / ${db} / ${coll}`;
   updateWritable();
   $('home').hidden = true;
   $('query').hidden = false;
@@ -551,6 +587,7 @@ async function openFromHash() {
   $('text').setSelectionRange(cursor, cursor);
   colorText();
   document.querySelectorAll('#tree .coll').forEach(markCurrent);
+  document.querySelector('#tree [aria-current]')?.scrollIntoView({ block: 'nearest' });
   // Back, forward and links can land in a closed part of the tree. A connection opened for the first time opens its database itself.
   const nodes = dbNodes.filter(n => n.conn === conn && n.name === db), pinned = nodes.find(n => n.pinned);
   if (!nodes.some(n => n.button.ariaExpanded === 'true' && (n.pinned || c.button.ariaExpanded === 'true')))
@@ -565,11 +602,8 @@ function updateWritable() {
 }
 addEventListener('hashchange', openFromHash);
 
-if (!/Mac|iPhone|iPad/.test(navigator.platform)) for (const k of document.querySelectorAll('kbd')) k.textContent = k.textContent.replace('⌘↵', 'Ctrl ↵').replace('⌘', 'Ctrl');
-if (innerWidth <= 640 && location.hash) document.body.classList.add('no-sidebar');
-// The sidebar covers the page in a narrow window, so hide it there and bring it back when there is room.
-matchMedia('(max-width: 640px)').onchange = e => document.body.classList.toggle('no-sidebar', e.matches && !!at);
-document.querySelector('main').onpointerdown = () => { if (innerWidth <= 640 && at) document.body.classList.add('no-sidebar'); };
+if (!/Mac|iPhone|iPad/.test(navigator.platform)) for (const k of document.querySelectorAll('kbd')) k.textContent = k.textContent.replace(/⌘(?=.)/, 'Ctrl ').replace('⌘', 'Ctrl');
+showSidebar(!narrow.matches || !location.hash);
 try {
   connections = await api('connections');
   await openFromHash();   // first, so the tree opens at the current collection

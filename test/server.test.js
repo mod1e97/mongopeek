@@ -141,5 +141,6 @@ test('server', { skip: !uri && 'set MONGOPEEK_TEST_URI' }, async t => {
 
   await t.test('unreachable server shows the hint', async () => {
     assert.match((await call('dbs', {}, 'down')).body.error, /Open the tunnel/);
+    assert.match((await call('dbs', {}, 'down')).body.error, /Open the tunnel/);   // trying again really tries again
   });
 });

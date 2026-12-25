@@ -78,6 +78,9 @@ test('server', { skip: !uri && 'set MONGOPEEK_TEST_URI' }, async t => {
       'db.c.find({}, {}, {})', 'db.c.find({}).limit("x")', 'db.c.aggregate([1])', 'db.c.aggregate([], { out: 1 })', 'db.c.findOne().limit(5)', ''])
       assert.equal((await query(text)).status, 400, text);
     assert.equal(await coll.countDocuments(), 3);
+    assert.match((await query('db.c.insertOne({ _id: 9 })')).body.error, /Insert button/);
+    assert.match((await query('db.c.find({}).forEach(printjson)')).body.error, /forEach\(\) is not supported/);
+    assert.match((await query('db.c.find({ $nope: 1 })')).body.error, /^MongoDB says: /);
   });
 
   await t.test('read-only connections refuse every write', async () => {
@@ -119,7 +122,7 @@ test('server', { skip: !uri && 'set MONGOPEEK_TEST_URI' }, async t => {
   });
 
   await t.test('opening a collection never writes', async () => {
-    assert.match((await query('db.c.aggregate([{ $out: "x" }])', { auto: true })).body.error, /Press Run/);
+    assert.equal((await query('db.c.aggregate([{ $out: "x" }])', { auto: true })).body.kind, 'held');
     assert.equal((await client.db(db).listCollections({ name: 'x' }).toArray()).length, 0);
   });
 

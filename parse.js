@@ -184,6 +184,8 @@ function reader(text) {
       } else if (eat('.')) {
         skip();
         const name = (match(WORD) ?? (calls.length ? null : match(/\w+/y)) ?? fail('Expected a name after "."'))[0];
+        // Its argument is a function, which would only give a confusing error about an unknown value.
+        if (calls.length && (name === 'forEach' || name === 'map')) fail(`.${name}() is not supported`);
         skip();
         if (text[i] !== '(') {
           if (calls.length) fail(`Expected "(" after ${name}`);

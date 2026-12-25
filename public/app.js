@@ -34,7 +34,7 @@ let view = localStorage.view === 'json' ? 'json' : 'table';
 let skip = 0, more = false, docs = [], count = null, busy = false;
 let request = 0;          // increases with every query, so late answers to old ones are ignored
 let panel = null;         // { before } when editing, { before: null } when inserting
-let source = null;        // where the results came from; kind is 'docs', 'values', 'count', 'indexes' or 'explain'
+let source = null;        // where the results came from; kind is 'docs', 'values', 'count', 'indexes', 'explain' or 'held'
 const views = new Set();  // hashes of collections known to be views, which can't be written to
 
 // Extended JSON wraps numbers, for example {"$numberInt": "5"}
@@ -96,7 +96,9 @@ function toggleNode(button, box, load, open) {
     }
     catch (e) {
       delete box.dataset.loaded;   // opening it again retries
-      box.replaceChildren(el('div', 'note red', e.message));
+      const note = el('div', 'note red', e.message);
+      note.role = 'alert';
+      box.replaceChildren(note);
     }
   };
   if (open) button.click();
@@ -130,8 +132,9 @@ function dbNode(c, db, pinned) {
       const b = treeButton('coll', 'coll', name);
       b.dataset.hash = hashOf({ conn: c.name, db, coll: name });
       if (type === 'view') { b.append(el('span', 'tag', 'View')); views.add(b.dataset.hash); }
-      b.onclick = e => {
+      b.onclick = async e => {
         if (e.metaKey || e.ctrlKey) return window.open(b.dataset.hash);
+        if (b.dataset.hash !== location.hash && !await closePanel()) return;
         location.hash = b.dataset.hash;
         if (narrow.matches) showSidebar(false);
       };
@@ -207,17 +210,19 @@ $('search').oninput = applySearch;
 const typed = () => ({ ...at, text: $('text').value, cursor: $('text').selectionStart });
 
 // Paging and refreshing pass the query that produced the results, not whatever has been typed since.
+let refocus = false;      // the results had the focus when a query started
 async function run(query, newSkip = 0, explain = false) {
   if (!at || !await closePanel()) return;
-  const id = ++request, again = query === source?.query, stay = again && newSkip === skip;
+  refocus ||= $('results').contains(document.activeElement);
+  const id = ++request, again = query === source?.query, stay = again && newSkip === skip, limit = Number($('limit').value);
   busy = true;
   showError('error');
   updateStatus();
   try {
-    const { docs: found, more: hasMore, total, ...about } = await api('query', { ...query, explain, skip: newSkip, limit: Number($('limit').value) });
+    const { docs: found, more: hasMore, total, ...about } = await api('query', { ...query, explain, skip: newSkip, limit });
     if (id !== request) return;
     docs = found; more = hasMore; skip = newSkip;
-    source = { conn: query.conn, db: query.db, ...about, query };
+    source = { conn: query.conn, db: query.db, ...about, query, limit };
     if (source.type === 'view') { views.add(hashOf(source)); updateWritable(); }
     if (newSkip === 0) {
       count = total === undefined ? null : num(total);
@@ -226,13 +231,15 @@ async function run(query, newSkip = 0, explain = false) {
     }
   } catch (e) {
     if (id !== request) return;
-    busy = false;
     showError('error', e.message);
-    if (again) return updateStatus();   // another page or a refresh failed: the loaded documents are still good
-    docs = []; more = false; count = null; source = null;
+    // Whatever was loaded is still good, so it stays.
+    if (again) $('limit').value = source.limit;
+    else if (source) source.stale = true;
   }
   busy = false;
-  render(stay);
+  if (source && !$('error').hidden) updateStatus(); else render(stay);
+  if (refocus && document.activeElement === document.body) $('results').focus({ preventScroll: true });
+  refocus = false;
 }
 
 function colorText() {
@@ -249,12 +256,12 @@ let slowTimer;
 function updateStatus() {
   document.body.classList.toggle('busy', busy);
   $('results').inert = busy;
+  $('toolbar').hidden = !at;
   clearTimeout(slowTimer);
   if (busy) {
     // Most queries answer at once. Leave everything in place for those, so nothing flickers.
     slowTimer = setTimeout(() => {
       $('status').textContent = 'Running…';
-      $('toolbar').hidden = false;
       if (!source) $('view').hidden = document.querySelector('.pager').hidden = true;
     }, 150);
     return;
@@ -263,19 +270,23 @@ function updateStatus() {
   // Not "disabled", which would drop the keyboard focus on reaching the last page.
   $('prev').ariaDisabled = String(skip === 0);
   $('next').ariaDisabled = String(!more);
-  $('view').hidden = !isDocs;
-  document.querySelector('.pager').hidden = !isDocs || !source.pages;
+  $('view').hidden = !isDocs || !docs.length;
+  document.querySelector('.pager').hidden = !isDocs || !source.pages || !docs.length && !skip;
   for (const b of $('view').children) b.ariaPressed = String(b.dataset.view === view);
-  $('toolbar').hidden = !docs.length;
   $('indexes').ariaPressed = String(kind === 'indexes');
   $('explain').ariaPressed = String(kind === 'explain');
-  let text = '';
+  const noun = kind === 'values' ? 'value' : 'document';
+  let text = at ? 'No results' : '';
   if (kind === 'indexes') text = `${docs.length} ${docs.length === 1 ? 'index' : 'indexes'}`;
-  else if (kind === 'explain') text = source.onlyPage ? `Query plan for one page of ${$('limit').value}` : 'Query plan';
+  else if (kind === 'explain') text = source.onlyPage ? `Query plan for one page of ${source.limit}` : 'Query plan';
   else if (kind === 'count') text = 'Count';
-  else if (docs.length) text = `${(skip + 1).toLocaleString()}–${(skip + docs.length).toLocaleString()}` + (count !== null ? ` of ${count.toLocaleString()}` : more ? ' (more available)' : '') + (kind === 'values' ? ' values' : '');
+  else if (kind === 'held') text = 'Not run';
+  else if (isDocs && !docs.length) text = skip ? `No ${noun}s on this page` : `0 ${noun}s`;
+  else if (docs.length === 1 && !skip && !more) text = `1 ${noun}`;
+  else if (isDocs) text = `${(skip + 1).toLocaleString()}${docs.length > 1 ? `–${(skip + docs.length).toLocaleString()}` : ''}` + (count !== null ? ` of ${count.toLocaleString()}` : more ? ' (more available)' : '') + (kind === 'values' ? ' values' : '');
   // The query can name another collection than the one that is open.
-  $('status').textContent = text && source.coll !== at.coll ? `${source.coll}: ${text}` : text;
+  if (source && source.coll !== at.coll) text = `${source.coll}: ${text}`;
+  $('status').textContent = source?.stale ? `Previous query: ${text}` : text;
 }
 
 // ---------- results ----------
@@ -301,6 +312,8 @@ function table(columns, rows, numeric = new Set()) {
 // Text that is being edited is coloured again on every key, so its limit is lower.
 const COLOR_LIMIT = 400_000, EDIT_LIMIT = 30_000;
 
+const stat = (label, value, bad) => el('div', bad ? 'red' : '', el('b', '', value), label);
+
 function render(keepScroll) {
   updateStatus();
   document.body.classList.remove('opening');
@@ -310,19 +323,21 @@ function render(keepScroll) {
   if (!docs.length) {
     const [title, text] = source.type === 'missing' ? ['No such collection', `${source.db} has no collection named ${source.coll}.`]
       : source.kind === 'indexes' ? ['No indexes', `${source.coll} has no indexes.`]
-      : source.kind === 'values' ? ['No values', 'No document has this field.']
+      : source.kind === 'held' ? ['Not run yet', 'This query writes to a collection. Press Run to run it.']
+      : skip ? ['Nothing on this page', 'There are fewer results than before. Go back a page.']
+      : source.kind === 'values' ? ['No values', 'The query ran, but found no values.']
       : ['No documents', source.all ? `${source.coll} is empty.` : 'The query ran, but nothing matched.'];
     return out.replaceChildren(el('div', 'empty', el('b', '', title), text));
   }
   if (source.kind === 'indexes') return out.replaceChildren(indexTable());
+  if (source.kind === 'count') return out.replaceChildren(el('div', 'stats', stat(source.all ? 'Documents' : 'Matching documents', num(docs[0].count).toLocaleString())));
   if (source.kind === 'explain') return out.replaceChildren(...explainView(docs[0]));
 
   // The whole node takes clicks. The keyboard and screen readers get a button that isn't drawn, so the text stays selectable.
   const openable = (node, d, i) => {
-    if (source.kind === 'count') return node;
     const open = el('button', 'open');
     open.type = 'button';
-    open.ariaLabel = `Open document ${skip + i + 1}`;
+    open.ariaLabel = `Open ${source.kind === 'values' ? 'value' : 'document'} ${skip + i + 1}`;
     (node.cells?.[0] ?? node).prepend(open);
     node.classList.add('openable');
     node.onclick = e => { if (e.target === open || !String(getSelection())) openDoc(d, node); };
@@ -373,7 +388,6 @@ function explainView(plan) {
   const scan = JSON.stringify(plan.queryPlanner?.winningPlan ?? '').includes('"COLLSCAN"');
   // Reading everything is only a problem when the query was meant to pick something out.
   const filtered = Object.keys(plan.queryPlanner?.parsedQuery ?? {}).length > 0;
-  const stat = (label, value, bad) => el('div', bad ? 'red' : '', el('b', '', value), label);
   return [el('div', 'stats',
     stat('Time', `${num(s.executionTimeMillis).toLocaleString()} ms`),
     stat('Returned', num(s.nReturned).toLocaleString()),
@@ -390,6 +404,7 @@ function clearPanel() {
   const { opener } = panel ?? {}, focused = $('panel').contains(document.activeElement);
   panel = null;
   $('panel').hidden = true;
+  cover();
   document.querySelector('#results .on')?.classList.remove('on');
   if (focused) opener?.focus({ preventScroll: true });
 }
@@ -425,6 +440,7 @@ function openPanel(title, text, { before, target, editable, opener }) {
   $('delete').hidden = before === null;
   showError('panel-error');
   $('panel').hidden = false;
+  cover();
   $('doc').scrollTop = $('doc').scrollLeft = 0;
   $('doc').setSelectionRange(0, 0);
   $('doc').focus();
@@ -441,7 +457,7 @@ async function openDoc(d, row) {
   row.classList.add('on');
   const editable = from.editable && connections.find(c => c.name === from.conn)?.readOnly === false && '_id' in d;
   const { conn, db, coll } = from, text = format(d);
-  openPanel(editable ? 'Edit document' : 'View document', text, { before: text, target: { conn, db, coll }, editable, opener: row.querySelector('.open') });
+  openPanel(from.kind === 'values' ? 'Value' : editable ? 'Edit document' : 'View document', text, { before: text, target: { conn, db, coll }, editable, opener: row.querySelector('.open') });
 }
 
 async function write(op, args, done) {
@@ -456,7 +472,7 @@ async function write(op, args, done) {
     clearPanel();
     if (source?.pages) await run(source.query, skip);
     // The rows were drawn again, so give the focus to the one now in the same place.
-    if (document.activeElement === document.body && !panel) ($('results').querySelectorAll('.open')[row] ?? $('results')).focus({ preventScroll: true });
+    if ([document.body, $('results')].includes(document.activeElement) && !panel) ($('results').querySelectorAll('.open')[row] ?? $('results')).focus({ preventScroll: true });
   } catch (e) {
     if (panel === mine) { showError('panel-error', e.message); $('doc').focus(); }
   } finally { $('delete').disabled = false; updateSave(); }
@@ -508,12 +524,21 @@ systemDark.onchange = nameTheme;
 $('theme').onclick = () => { localStorage.theme = document.documentElement.dataset.theme = otherTheme; nameTheme(); };
 nameTheme();
 
-// In a narrow window the sidebar covers the page, which can't be used until it closes.
-const narrow = matchMedia('(max-width: 640px)');
+// In a narrow window the sidebar and the document cover the page, which can't be used until they close.
+const narrow = matchMedia('(max-width: 640px)'), overlay = matchMedia('(max-width: 1000px)');
+function cover() {
+  const side = narrow.matches && !document.body.classList.contains('no-sidebar'), doc = overlay.matches && panel !== null;
+  document.querySelector('main').inert = side || doc;
+  $('sidebar').inert = doc;
+  $('scrim').hidden = !side && !doc;
+  $('panel').role = doc ? 'dialog' : null;
+  $('panel').ariaModal = doc ? 'true' : null;
+}
+overlay.onchange = cover;
 function showSidebar(on) {
   const focused = $('sidebar').contains(document.activeElement);
   document.body.classList.toggle('no-sidebar', !on);
-  document.querySelector('main').inert = on && narrow.matches;
+  cover();
   $('toggle-sidebar').ariaExpanded = String(on);
   if (!on && focused) $('toggle-sidebar').focus();
 }
@@ -521,7 +546,8 @@ $('toggle-sidebar').onclick = () => {
   showSidebar(document.body.classList.contains('no-sidebar'));
   if (narrow.matches) $('hide-sidebar').focus();
 };
-$('hide-sidebar').onclick = $('scrim').onclick = () => showSidebar(false);
+$('hide-sidebar').onclick = () => showSidebar(false);
+$('scrim').onclick = () => panel ? closePanel() : showSidebar(false);
 narrow.onchange = () => showSidebar(!narrow.matches || !at);
 
 for (const grip of document.querySelectorAll('.grip')) {
@@ -543,11 +569,11 @@ for (const grip of document.querySelectorAll('.grip')) {
 addEventListener('keydown', e => {
   if ($('ask').open) return;
   const cmd = e.metaKey || e.ctrlKey;
-  if (e.key === 'Escape' && panel) closePanel();
+  if (e.key === 'Escape' && panel) { e.preventDefault(); closePanel(); }   // the same key press would also close the dialog it can open
   else if (e.key === 'Escape' && narrow.matches && !$('search').value) showSidebar(false);
   else if (cmd && e.key === 's' && panel) { e.preventDefault(); if (!$('save').disabled) $('save').click(); }
   else if (cmd && e.key === 'Enter' && at && !$('panel').contains(e.target)) { e.preventDefault(); run(typed()); }
-  else if (e.key === '/' && !cmd && !e.target.closest('input, textarea, select')) {
+  else if (e.key === '/' && !cmd && !$('sidebar').inert && !e.target.closest('input, textarea, select')) {
     e.preventDefault();
     showSidebar(true);
     $('search').focus();
@@ -561,7 +587,7 @@ async function openFromHash() {
   let conn, db, coll;
   try { [conn, db, coll] = hash.slice(1).split('/').map(decodeURIComponent); } catch {}
   const c = connections.find(c => c.name === conn);
-  if (!await closePanel()) return history.replaceState(null, '', hashOf(at));
+  if (!await closePanel()) return history.pushState(null, '', hashOf(at));
   history.replaceState(null, '', hash || location.pathname);   // it may have moved while the dialog was open
   docs = []; more = false; skip = 0; count = null; source = null;
   if (!c || !db || !coll) {
@@ -572,7 +598,7 @@ async function openFromHash() {
     $('insert').hidden = $('query').hidden = true;
     $('home').hidden = false;
     document.querySelectorAll('#tree .coll').forEach(markCurrent);
-    return showError('error', hash.length < 2 ? '' : conn && !c ? `This link points to a connection named “${conn}”, which is not in connections.json.` : 'This link is not complete. Pick a collection in the sidebar.');
+    return showError('error', hash.length < 2 ? '' : conn && !c ? `This link points to a connection named “${conn}”, which is not in connections.json.` : 'This link is not valid. Pick a collection in the sidebar.');
   }
   at = { conn, db, coll };
   $('where').replaceChildren(el('span', `tag ${colorOf(c)}`, ...(c.readOnly ? [icon('lock')] : []), conn + (c.readOnly ? ' · read-only' : '')), el('span', '', db), el('i', '', '/'), el('h1', '', coll));

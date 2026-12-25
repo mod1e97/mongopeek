@@ -75,7 +75,9 @@ function readQuery(text, cursor) {
       q.filter = filterOf(args[1]);
       break;
     case 'getIndexes': allowed = 0; break;
-    default: throw new Error(`${name}() is not supported. You can use find, findOne, aggregate, countDocuments, distinct and getIndexes`);
+    default:
+      if (/^(insert|update|replace|delete|remove|save|bulkWrite|findOneAnd|findAndModify)/.test(name)) throw new Error(`${name}() is not supported here. Use the Insert button to add a document, or open a document to edit or delete it`);
+      throw new Error(`${name}() is not supported. You can use find, findOne, aggregate, countDocuments, distinct and getIndexes`);
   }
   if (args.length > allowed) throw new Error(`Too many arguments for ${name}()`);
 
@@ -181,7 +183,7 @@ async function handle(r) {
       case 'aggregate': {
         const writes = q.pipeline.some(s => '$out' in s || '$merge' in s);
         if (writes) needWrite();
-        if (writes && r.auto) throw new Error('This query writes to a collection, so it does not run by itself. Press Run to run it.');
+        if (writes && r.auto) return { ...result, kind: 'held' };   // only the user's own Run may write
         const aggOptions = { allowDiskUse: true, ...options };
         if (explain) {
           const plan = await coll.aggregate(q.pipeline, aggOptions).explain(explain === 'default' ? 'queryPlanner' : explain);
@@ -194,7 +196,7 @@ async function handle(r) {
         const values = await coll.distinct(q.field, q.filter, { maxTimeMS: MAX_TIME, ...exact });
         return { ...result, kind: 'values', docs: values.slice(skip, skip + limit).map(value => ({ value })), more: values.length > skip + limit, total: values.length, pages: true };
       }
-      case 'count': return { ...result, kind: 'count', docs: [{ count: await count() }] };
+      case 'count': return { ...result, kind: 'count', docs: [{ count: await count() }], all: !Object.keys(q.filter).length };
       case 'getIndexes': return { ...result, kind: 'indexes', docs: await coll.indexes() };
     }
   }
@@ -283,6 +285,8 @@ const server = http.createServer(async (req, res) => {
       error = `Cannot reach "${r.conn}".${hint ? ` ${hint}` : ''} (${e.message})`;
     }
     if (e.code === 11000 && e.keyValue) error = `Not saved: another document already has ${BSON.EJSON.stringify(e.keyValue)}, and the index on ${Object.keys(e.keyPattern).join(', ')} is unique.`;
+    else if (e.code === 50) error = `Stopped after ${MAX_TIME / 1000} seconds. Narrow the filter, or add an index for it.`;
+    else if (e.name === 'MongoServerError') error = `MongoDB says: ${e.message}`;
     send(400, 'application/json', JSON.stringify({ error }));
   }
 });

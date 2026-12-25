@@ -147,7 +147,9 @@ main > * { flex-shrink: 0; }
 .run-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px; }
 .run-row button, .run-row select { height: 28px; border-radius: 6px; }
 .limit { display: flex; align-items: center; gap: 8px; padding-left: 5px; color: var(--dim); font-size: 12px; }
-.limit select { padding: 0 6px; color: var(--text); box-shadow: none; }
+/* The arrow is ours, because browsers put their own right against the border. */
+.limit select { appearance: none; padding: 0 30px 0 10px; color: var(--text); box-shadow: none; }
+.limit svg { width: 12px; height: 12px; margin: 0 10px 0 -30px; stroke-width: 2.2; transform: rotate(90deg); pointer-events: none; }
 
 #toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; min-height: 42px; padding: 0 16px 10px; }
 #status { color: var(--dim); font-variant-numeric: tabular-nums; }
